@@ -341,7 +341,7 @@ function WindowSegment({ window, observedAt, now, error }: { window: UsageWindow
       tone={limitTone(percent, projectedTone)}
       details={
         <>
-          {forecast !== null && (projectedTone === "yellow" || projectedTone === "red") && <Icon
+          {percent > 10 && forecast !== null && (projectedTone === "yellow" || projectedTone === "red") && <Icon
             name={projectedTone === "yellow" ? "AlertTriangle" : "AlertCircle"}
             aria-label={`Projected usage: ${Math.round(forecast)}% of the limit (${forecast > 100 ? "over limit" : "high usage"})`}
             className={`h-3 w-3 shrink-0 ${TEXT_COLOR[projectedTone]}`}
