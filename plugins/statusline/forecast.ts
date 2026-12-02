@@ -31,11 +31,6 @@ export function limitUsageTone(percent: number): UsageTone {
   return "green";
 }
 
-export function limitTone(usedPercent: number, projectedTone: UsageTone | null): UsageTone {
-  if (usedPercent < 10) return "green";
-  return projectedTone ?? limitUsageTone(usedPercent);
-}
-
 export function forecastDetails(projected: number): string {
   // Round upward so a real overage never appears as a forecast of exactly 100%.
   const percent = Math.ceil(projected * 10) / 10;

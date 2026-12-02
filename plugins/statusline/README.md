@@ -23,7 +23,7 @@ LiteLLM Agents 0.1.2 exposes key/user dollar budgets through the same usage cont
 
 Segment details use a portaled tooltip on hover or keyboard focus, with a 200 ms hover delay and Escape to dismiss. Spending remains inside the tooltip.
 
-From 10% actual usage, the limit meter, percentage, and label follow the forecast when available and actual usage otherwise. Both use the same thresholds before rounding. The color is green through 80%, yellow above 80% and below 98%, and red from 98%. The forecast indicator shows a yellow triangle or a red circle for the corresponding forecast zone only when actual usage exceeds 10%. At or below 10% actual usage, both warning icons stay hidden. Below 10% actual usage the meter, percentage, and label stay green.
+The limit meter, percentage, and label always take their color from actual usage, using thresholds before rounding: green through 80%, yellow above 80% and below 98%, and red from 98%. The forecast affects only the warning indicator, which shows a yellow triangle or red circle for the corresponding forecast zone when actual usage exceeds 10%. At or below 10% actual usage, both warning icons stay hidden. The tooltip still shows the forecast.
 
 The tooltip shows the projected percentage and any expected excess above 100%. The calculation divides the used percentage by the fraction of the quota period elapsed. For example, 60% used halfway through projects 120%, or 20% over the allowance. Five-hour, daily, and weekly windows start one known duration before their reset time. The calculation uses the provider's measurement time or, if missing, the time the plugin received the measurement. It requires a known duration and a valid reset time in the future. No usage history is collected.
 

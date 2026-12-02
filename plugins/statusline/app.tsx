@@ -15,7 +15,7 @@ import type { ReactNode } from "react";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { definePluginApp, experimental_Icon as Icon, useComposer, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 import type { Limits, rpcContract, UsageWindow } from "./server";
-import { forecastDetails, limitTone, limitUsageTone, projectedUsage, type UsageTone } from "./forecast";
+import { forecastDetails, limitUsageTone, projectedUsage, type UsageTone } from "./forecast";
 
 const CONTEXT_POLL_RUNNING_MS = 5_000;
 const CONTEXT_POLL_IDLE_MS = 60_000;
@@ -338,7 +338,7 @@ function WindowSegment({ window, observedAt, now, error }: { window: UsageWindow
       title={title}
       label={windowLabel(window)}
       percent={percent}
-      tone={limitTone(percent, projectedTone)}
+      tone={limitUsageTone(percent)}
       details={
         <>
           {percent > 10 && forecast !== null && (projectedTone === "yellow" || projectedTone === "red") && <Icon

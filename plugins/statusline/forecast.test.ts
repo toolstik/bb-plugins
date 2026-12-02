@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { forecastDetails, limitTone, limitUsageTone, projectedUsage } from "./forecast.ts";
+import { forecastDetails, limitUsageTone, projectedUsage } from "./forecast.ts";
 
 const HOUR = 60 * 60 * 1_000;
 const START = Date.parse("2026-11-16T00:00:00Z");
@@ -49,14 +49,7 @@ test("suppresses expired windows and invalid usage", () => {
   }
 });
 
-test("limit meters use the forecast color once actual usage reaches 10%", () => {
-  assert.equal(limitTone(9.99, "red"), "green");
-  assert.equal(limitTone(10, "yellow"), "yellow");
-  assert.equal(limitTone(10, "red"), "red");
-  assert.equal(limitTone(55, "green"), "green");
-});
-
-test("forecast and actual usage share the same exact limit color thresholds", () => {
+test("limit usage colors follow exact thresholds without rounding", () => {
   for (const [percent, tone] of [
     [0, "green"],
     [80, "green"],
@@ -66,7 +59,6 @@ test("forecast and actual usage share the same exact limit color thresholds", ()
     [100, "red"],
   ] as const) {
     assert.equal(limitUsageTone(percent), tone);
-    assert.equal(limitTone(percent, null), tone);
   }
 });
 
