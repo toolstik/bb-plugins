@@ -327,12 +327,12 @@ function WindowSegment({ window, observedAt, now, error }: { window: UsageWindow
     window.cost ? `$${(window.cost.usedUsdCents / 100).toFixed(4)} of $${(window.cost.limitUsdCents / 100).toFixed(2)}` : null,
     resetAt === null
       ? null
-      : `resets ${resetAt.toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`,
+      : `Reset: ${resetAt.toLocaleString("en-GB", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace("/", ".").replace(",", "")}`,
     error === null ? null : `Last refresh failed: ${error}`,
   ]
     .filter((part) => part !== null)
-    .join(" · ");
-  const title = forecast === null ? summary : `${summary}\n${forecastDetails(forecast)}`;
+    .join("\n");
+  const title = forecast === null ? summary : `${summary}\n${forecastDetails(forecast, window)}`;
   return (
     <Segment
       title={title}

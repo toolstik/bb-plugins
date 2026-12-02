@@ -62,8 +62,65 @@ test("limit usage colors follow exact thresholds without rounding", () => {
   }
 });
 
-test("tooltip states the total forecast and the excess as a share of the allowance", () => {
-  assert.equal(forecastDetails(120), "Forecast at reset: ~120% used (average pace since this period started).\nExpected excess: ~20% of the allowance.");
-  assert.doesNotMatch(forecastDetails(100), /excess/);
-  assert.match(forecastDetails(100.001), /~100.1%.*\nExpected excess: ~0.1%/);
+test("tooltip calculates exhaustion for each known period in local time", () => {
+  for (const [kind, hours, day, hour, minute, lead] of [
+    ["five-hour", 5, 16, 4, 10, "50m"],
+    ["daily", 24, 16, 20, 0, "4h"],
+    ["weekly", 168, 21, 20, 0, "1d 4h"],
+  ] as const) {
+    const start = new Date(2026, 10, 16, 0, 0).getTime();
+    const window = { ...quota(kind), resetsAt: new Date(start + hours * HOUR).toISOString() };
+    const pad = (value: number) => String(value).padStart(2, "0");
+    assert.equal(forecastDetails(120, window), `Forecast: ~120% at reset\nExhaustion: ~${day}.11 ${pad(hour)}:${pad(minute)}\nBefore reset: ${lead}`);
+  }
+});
+
+test("tooltip preserves days, hours and minutes in a multi-day lead", () => {
+  const reset = new Date(2026, 10, 23, 12, 0);
+  const window = { ...quota("weekly"), resetsAt: reset.toISOString() };
+  const projected = 168 / (168 - 26.5) * 100;
+  assert.match(forecastDetails(projected, window), /\nExhaustion: ~22\.11 09:30\nBefore reset: 1d 2h 30m$/);
+});
+
+test("tooltip shows only the forecast without overage", () => {
+  for (const percent of [0, 40, 100]) {
+    assert.equal(forecastDetails(percent, quota()), `Forecast: ~${percent}% at reset`);
+  }
+});
+
+test("tiny overage rounds upward and retains a sub-minute lead", () => {
+  const window = { ...quota(), resetsAt: new Date(2026, 10, 16, 5, 0).toISOString() };
+  assert.equal(forecastDetails(100.001, window), "Forecast: ~100.1% at reset\nExhaustion: ~16.11 05:00\nBefore reset: <1m");
+});
+
+test("exhaustion time and lead round to the nearest minute", () => {
+  const window = { ...quota(), resetsAt: new Date(2026, 10, 16, 5, 0).toISOString() };
+  for (const [leadMinutes, date, lead] of [
+    [89.4, "03:31", "1h 29m"],
+    [89.6, "03:30", "1h 30m"],
+    [59.6, "04:00", "1h"],
+  ] as const) {
+    const projected = 300 / (300 - leadMinutes) * 100;
+    assert.match(forecastDetails(projected, window), new RegExp(`\\nExhaustion: ~16\\.11 ${date}\\nBefore reset: ${lead}$`));
+  }
+});
+
+test("tooltip omits exhaustion when timing is unavailable", () => {
+  for (const resetsAt of [null, "invalid", "999999-01-01"]) {
+    assert.equal(forecastDetails(120, { ...quota(), resetsAt }), "Forecast: ~120% at reset");
+  }
+  for (const kind of [undefined, "custom", "monthly", "toString"]) {
+    assert.equal(forecastDetails(120, { ...quota(), kind }), "Forecast: ~120% at reset");
+  }
+  for (const projected of [NaN, Infinity, -Infinity, -1]) {
+    assert.equal(forecastDetails(projected, quota()), "Forecast: unavailable");
+  }
+});
+
+test("tooltip does not change when cached usage is read later", () => {
+  const window = quota();
+  const at = START + 2.5 * HOUR;
+  const initial = projectedUsage(window, at, at)!;
+  const cached = projectedUsage(window, at, at + HOUR)!;
+  assert.equal(forecastDetails(initial, window), forecastDetails(cached, window));
 });

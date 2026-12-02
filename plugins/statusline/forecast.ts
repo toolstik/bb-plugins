@@ -31,10 +31,34 @@ export function limitUsageTone(percent: number): UsageTone {
   return "green";
 }
 
-export function forecastDetails(projected: number): string {
+export function forecastDetails(projected: number, window: ForecastWindow): string {
+  if (!Number.isFinite(projected) || projected < 0) return "Forecast: unavailable";
   // Round upward so a real overage never appears as a forecast of exactly 100%.
-  const percent = Math.ceil(projected * 10) / 10;
-  const overage = Math.ceil(Math.max(0, projected - 100) * 10) / 10;
-  const forecast = `Forecast at reset: ~${percent}% used (average pace since this period started).`;
-  return overage > 0 ? `${forecast}\nExpected excess: ~${overage}% of the allowance.` : forecast;
+  const percent = projected <= Number.MAX_VALUE / 10 ? Math.ceil(projected * 10) / 10 : projected;
+  const forecast = `Forecast: ~${percent}% at reset`;
+  if (projected <= 100) return forecast;
+
+  const duration = WINDOW_MS.get(window.kind ?? "");
+  const reset = window.resetsAt === null ? NaN : Date.parse(window.resetsAt);
+  if (duration === undefined || !Number.isFinite(reset)) return forecast;
+
+  // Equivalent to reset - (start + duration * 100 / projected), without timestamp cancellation.
+  const lead = duration * (1 - 100 / projected);
+  const minute = 60 * 1_000;
+  const exhaustion = new Date(Math.round((reset - lead) / minute) * minute);
+  if (!Number.isFinite(exhaustion.getTime()) || lead <= 0) return forecast;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const date = `${pad(exhaustion.getDate())}.${pad(exhaustion.getMonth() + 1)} ${pad(exhaustion.getHours())}:${pad(exhaustion.getMinutes())}`;
+
+  // Keep both displayed estimates within a minute of the calculated exhaustion.
+  const minutes = Math.round(lead / minute);
+  const days = Math.floor(minutes / (24 * 60));
+  const hours = Math.floor(minutes / 60) % 24;
+  const remainingMinutes = minutes % 60;
+  const beforeReset = lead < minute ? "<1m" : [
+    days > 0 ? `${days}d` : "",
+    hours > 0 ? `${hours}h` : "",
+    remainingMinutes > 0 ? `${remainingMinutes}m` : "",
+  ].filter(Boolean).join(" ");
+  return `${forecast}\nExhaustion: ~${date}\nBefore reset: ${beforeReset}`;
 }
