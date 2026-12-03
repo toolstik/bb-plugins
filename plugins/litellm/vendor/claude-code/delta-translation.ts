@@ -26,6 +26,7 @@ import {
 import {
   claudeApiRetryMessageSchema,
   claudeAssistantMessageSchema,
+  claudeAssistantUsageMessageSchema,
   claudeCompactBoundarySystemMessageSchema,
   claudeConversationResetMessageSchema,
   claudeModelFallbackSystemMessageSchema,
@@ -36,11 +37,13 @@ import {
   claudeSdkMessageTypeSchema,
   claudeStatusSystemMessageSchema,
   claudeStreamEventMessageSchema,
+  claudeStreamPromptUsageSchema,
   claudeSystemMessageSchema,
   claudeTaskStartedMessageSchema,
   claudeUserMessageSchema,
   type ClaudeApiRetryMessage,
   type ClaudeAssistantMessage,
+  type ClaudePromptUsage,
   type ClaudeRateLimitEvent,
   type ClaudeResultMessage,
 } from "./schemas.js";
@@ -67,8 +70,6 @@ import {
   extractAssistantText,
   extractClaudeCommandExecutionOutput,
   extractClaudeCommandExitCode,
-  extractClaudeContextWindowUsage,
-  extractClaudeRequestContextTokens,
   extractClaudeResultTokenUsage,
   extractStreamTextDelta,
   extractStreamThinkingDelta,
@@ -390,6 +391,9 @@ interface ClaudeThreadDialectState {
   cumulativeTokens: ThreadEventTokenUsageBreakdown;
   promptCacheTtlMs: number | undefined;
   latestRequestContextTokens: number | undefined;
+  streamRequestUsage:
+    | { id: string | undefined; usage: ClaudePromptUsage }
+    | undefined;
   latestProviderCheckpointId: string | undefined;
   lastModelFallback:
     | (ClaudeModelFallbackTransition & { segment: number })
@@ -411,6 +415,7 @@ function createThreadState(): ClaudeThreadDialectState {
     cumulativeTokens: ZERO_TOKEN_USAGE,
     promptCacheTtlMs: undefined,
     latestRequestContextTokens: undefined,
+    streamRequestUsage: undefined,
     latestProviderCheckpointId: undefined,
     lastModelFallback: undefined,
     armedHardRateLimitRejection: undefined,
@@ -422,6 +427,71 @@ function createThreadState(): ClaudeThreadDialectState {
     heldSkillOpen: undefined,
     tasksById: new Map(),
     taskPlan: new Map(),
+  };
+}
+
+function resetRequestContext(state: ClaudeThreadDialectState): void {
+  state.latestRequestContextTokens = undefined;
+  state.streamRequestUsage = undefined;
+}
+
+function mergePromptUsage(
+  previous: ClaudePromptUsage | undefined,
+  next: ClaudePromptUsage | null | undefined,
+): ClaudePromptUsage {
+  // Streaming counters are cumulative within a request. Some frames omit them or report placeholder zeros.
+  return {
+    input_tokens: Math.max(previous?.input_tokens ?? 0, next?.input_tokens ?? 0),
+    cache_read_input_tokens: Math.max(
+      previous?.cache_read_input_tokens ?? 0,
+      next?.cache_read_input_tokens ?? 0,
+    ),
+    cache_creation_input_tokens: Math.max(
+      previous?.cache_creation_input_tokens ?? 0,
+      next?.cache_creation_input_tokens ?? 0,
+    ),
+  };
+}
+
+function appendRequestContext(
+  state: ClaudeThreadDialectState,
+  deltas: ThreadDelta[],
+  usage: ClaudePromptUsage,
+): void {
+  const used =
+    (usage.input_tokens ?? 0) +
+    (usage.cache_read_input_tokens ?? 0) +
+    (usage.cache_creation_input_tokens ?? 0);
+  if (
+    used > 0 &&
+    Number.isFinite(used) &&
+    used !== state.latestRequestContextTokens
+  ) {
+    state.latestRequestContextTokens = used;
+    deltas.push({
+      kind: "contextWindow",
+      used,
+      size: state.selectedModelContextWindow,
+      estimated: true,
+      attach: "open",
+    });
+  }
+}
+
+function updateClaudeContextWindowCapacity(
+  state: ClaudeThreadDialectState,
+  size: number,
+  attach: "open" | "currentOrLast",
+): ThreadDelta | undefined {
+  if (size === state.selectedModelContextWindow) return undefined;
+  state.selectedModelContextWindow = size;
+  if (state.latestRequestContextTokens === undefined) return undefined;
+  return {
+    kind: "contextWindow",
+    used: state.latestRequestContextTokens,
+    size,
+    estimated: true,
+    attach,
   };
 }
 
@@ -463,7 +533,7 @@ export function createClaudeDeltaTranslator(
     state.mirror.turnOpen = true;
     state.mirror.segment += 1;
     state.mirror.responseStarted = false;
-    state.latestRequestContextTokens = undefined;
+    resetRequestContext(state);
     state.latestProviderCheckpointId = undefined;
     state.armedHardRateLimitRejection = undefined;
     state.startedTools.clear();
@@ -708,6 +778,7 @@ export function createClaudeDeltaTranslator(
     const compactBoundaryMessage =
       claudeCompactBoundarySystemMessageSchema.safeParse(event);
     if (compactBoundaryMessage.success) {
+      resetRequestContext(state);
       return [
         {
           kind: "context.compacted",
@@ -881,16 +952,18 @@ export function createClaudeDeltaTranslator(
       state.latestProviderCheckpointId = providerCheckpointId;
     }
     if (parentToolCallId === undefined) {
-      const requestContextTokens = extractClaudeRequestContextTokens(message);
-      if (requestContextTokens !== null) {
-        state.latestRequestContextTokens = requestContextTokens;
-        deltas.push({
-          kind: "contextWindow",
-          used: requestContextTokens,
-          size: state.selectedModelContextWindow,
-          estimated: true,
-          attach: "open",
-        });
+      const parsed = claudeAssistantUsageMessageSchema.safeParse(
+        message.message,
+      );
+      if (parsed.success && parsed.data.usage) {
+        const { id, usage } = parsed.data;
+        const streamRequest = state.streamRequestUsage;
+        if (streamRequest && id !== undefined && streamRequest.id === id) {
+          streamRequest.usage = mergePromptUsage(streamRequest.usage, usage);
+          appendRequestContext(state, deltas, streamRequest.usage);
+        } else {
+          appendRequestContext(state, deltas, usage);
+        }
       }
     }
 
@@ -965,6 +1038,28 @@ export function createClaudeDeltaTranslator(
       ? { parentRef: parentToolCallId }
       : {};
     const deltas: ThreadDelta[] = [];
+
+    const promptUsage = claudeStreamPromptUsageSchema.safeParse(message.event);
+    if (
+      parentToolCallId === undefined &&
+      promptUsage.success &&
+      state.mirror.turnOpen
+    ) {
+      const frame = promptUsage.data;
+      const previous = state.streamRequestUsage;
+      const request =
+        frame.type === "message_start"
+          ? {
+              id: frame.message.id,
+              usage: mergePromptUsage(undefined, frame.message.usage),
+            }
+          : {
+              id: previous?.id,
+              usage: mergePromptUsage(previous?.usage, frame.usage),
+            };
+      state.streamRequestUsage = request;
+      appendRequestContext(state, deltas, request.usage);
+    }
 
     const reasoningDelta = extractStreamThinkingDelta(message);
     if (reasoningDelta) {
@@ -1093,27 +1188,16 @@ export function createClaudeDeltaTranslator(
     }
     const deltas = withMirror(state, [{ kind: "turn.open" }]);
 
-    const contextWindowUsage = extractClaudeContextWindowUsage({
-      fallbackModelContextWindow: state.selectedModelContextWindow,
-      latestRequestContextTokens: state.latestRequestContextTokens,
-      message,
-    });
-    if (
-      contextWindowUsage !== undefined &&
-      contextWindowUsage.modelContextWindow !== null
-    ) {
-      state.selectedModelContextWindow = contextWindowUsage.modelContextWindow;
-    }
-    if (contextWindowUsage) {
-      deltas.push({
-        kind: "contextWindow",
-        used: contextWindowUsage.usedTokens,
-        size: contextWindowUsage.modelContextWindow,
-        estimated: true,
-        attach: "open",
-      });
-    }
     const tokenUsage = extractClaudeResultTokenUsage(message);
+    const reportedSize = tokenUsage?.modelContextWindow;
+    if (reportedSize != null) {
+      const capacity = updateClaudeContextWindowCapacity(
+        state,
+        reportedSize,
+        "open",
+      );
+      if (capacity) deltas.push(capacity);
+    }
     if (tokenUsage !== undefined) {
       state.cumulativeTokens = addTokenUsage(
         state.cumulativeTokens,
@@ -1255,6 +1339,7 @@ export function createClaudeDeltaTranslator(
         if (!parsedMessage.success) {
           return unexpectedSdkEventDeltas(event, context);
         }
+        resetRequestContext(state);
         if (isTurnStartSuppressed(state)) {
           return [];
         }
@@ -1416,16 +1501,12 @@ export function createClaudeDeltaTranslator(
   function setClaudeReportedContextWindow(
     threadId: string,
     size: number,
-  ): ThreadDelta {
-    const state = stateFor({ threadId });
-    state.selectedModelContextWindow = size;
-    return {
-      kind: "contextWindow",
-      used: state.latestRequestContextTokens ?? null,
+  ): ThreadDelta | undefined {
+    return updateClaudeContextWindowCapacity(
+      stateFor({ threadId }),
       size,
-      estimated: true,
-      attach: "currentOrLast",
-    };
+      "currentOrLast",
+    );
   }
 
   return {
@@ -1440,6 +1521,8 @@ export function createClaudeDeltaTranslator(
       commandDescriptionsEnabled = enabled;
     },
     hasOpenTurn,
+    resetRequestContext: (threadId: string) =>
+      resetRequestContext(stateFor({ threadId })),
     setClaudeModelContextWindowHint,
     setClaudeReportedContextWindow,
     translate,

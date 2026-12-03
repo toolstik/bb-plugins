@@ -1,5 +1,4 @@
 import {
-  type ThreadEventContextWindowUsage,
   type ThreadEventTokenUsageBreakdown,
   toPositiveNumber,
   extractResultText,
@@ -9,7 +8,6 @@ import {
 } from "@get-bb/plugin-sdk/provider-bridge";
 import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
-  claudeAssistantUsageMessageSchema,
   claudeModelUsageSchema,
   messageContentSchema,
   sdkUsageSchema,
@@ -25,12 +23,6 @@ import {
   type ClaudeToolUseResult,
   type ClaudeUserMessage,
 } from "./schemas.js";
-
-interface ClaudeContextWindowUsageArgs {
-  fallbackModelContextWindow: number | null;
-  latestRequestContextTokens: number | undefined;
-  message: ClaudeResultMessage | SDKResultMessage;
-}
 
 interface ClaudeToolUseBlockData {
   id: string;
@@ -294,42 +286,6 @@ export function extractClaudeResultTokenUsage(
   };
 }
 
-export function extractClaudeContextWindowUsage(
-  args: ClaudeContextWindowUsageArgs,
-): ThreadEventContextWindowUsage | undefined {
-  const parsedModelUsage = claudeModelUsageSchema.safeParse(
-    args.message.modelUsage,
-  );
-  const modelContextWindow = parsedModelUsage.success
-    ? (extractModelContextWindow(parsedModelUsage.data) ??
-      args.fallbackModelContextWindow)
-    : args.fallbackModelContextWindow;
-  const usedTokens = args.latestRequestContextTokens ?? null;
-
-  if (usedTokens === null && modelContextWindow === null) {
-    return undefined;
-  }
-
-  return {
-    usedTokens,
-    modelContextWindow,
-    estimated: true,
-  };
-}
-
-export function extractClaudeRequestContextTokens(
-  message: ClaudeAssistantMessage,
-): number | null {
-  const parsedMessage = claudeAssistantUsageMessageSchema.safeParse(
-    message.message,
-  );
-  if (!parsedMessage.success || !parsedMessage.data.usage) {
-    return null;
-  }
-
-  return toClaudeCurrentContextTokens(parsedMessage.data.usage);
-}
-
 function toTokenUsageBreakdown(
   usage: ClaudeSdkUsage,
 ): ThreadEventTokenUsageBreakdown {
@@ -365,14 +321,6 @@ function toPromptCacheTtlMs(usage: ClaudeSdkUsage): number | undefined {
     return CLAUDE_FIVE_MINUTE_CACHE_TTL_MS;
   }
   return undefined;
-}
-
-function toClaudeCurrentContextTokens(usage: ClaudeSdkUsage): number | null {
-  return (
-    toNonNegativeNumber(usage.input_tokens) +
-    toNonNegativeNumber(usage.cache_read_input_tokens) +
-    toNonNegativeNumber(usage.cache_creation_input_tokens)
-  );
 }
 
 function extractModelContextWindow(

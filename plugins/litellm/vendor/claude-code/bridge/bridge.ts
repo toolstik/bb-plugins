@@ -1627,8 +1627,22 @@ function createOnSdkMessage(
       providerThreadId.length > 0 &&
       threadSession.attachment.providerThreadId !== providerThreadId
     ) {
+      threadSession.contextUsageCollector.cancel();
+      threadSession.translator.resetRequestContext(args.threadIdRef.current);
       threadSession.attachment.providerThreadId = providerThreadId;
       sendThreadIdentity(args.threadIdRef.current, providerThreadId);
+      if (message.type !== "conversation_reset") {
+        sendThreadDeltas(args.threadIdRef.current, [
+          {
+            kind: "contextWindow",
+            used: null,
+            estimated: true,
+            attach: "currentOrLast",
+          },
+        ]);
+      }
+    } else if (message.type === "conversation_reset") {
+      threadSession.contextUsageCollector.cancel();
     }
     const authenticationFailureRestartReason =
       getAuthenticationFailureRestartReason(message);
@@ -1657,16 +1671,6 @@ function createOnSdkMessage(
       (message.type === "system" &&
         (message.subtype === "init" || message.subtype === "compact_boundary"))
     ) {
-      if (message.type === "system" && message.subtype === "compact_boundary") {
-        sendThreadDeltas(args.threadIdRef.current, [
-          {
-            kind: "contextWindow",
-            used: null,
-            estimated: true,
-            attach: "currentOrLast",
-          },
-        ]);
-      }
       if (providerThreadId) {
         void threadSession.contextUsageCollector.capture({
           read: (signal) =>
@@ -1690,17 +1694,19 @@ function createOnSdkMessage(
                 args.threadIdRef.current,
                 snapshot.contextWindowTokens,
               );
+            if (!snapshotCurrent) {
+              if (capacity) sendThreadDeltas(args.threadIdRef.current, [capacity]);
+              return;
+            }
             sendThreadDeltas(args.threadIdRef.current, [
-              snapshotCurrent
-                ? {
-                    kind: "contextWindow",
-                    used: snapshot.usedTokens,
-                    size: snapshot.contextWindowTokens,
-                    estimated: snapshot.estimated,
-                    snapshot,
-                    attach: "currentOrLast",
-                  }
-                : capacity,
+              {
+                kind: "contextWindow",
+                used: snapshot.usedTokens,
+                size: snapshot.contextWindowTokens,
+                estimated: snapshot.estimated,
+                snapshot,
+                attach: "currentOrLast",
+              },
             ]);
           },
         });

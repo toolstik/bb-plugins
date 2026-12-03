@@ -87,6 +87,28 @@ export const sdkUsageSchema = z
   .passthrough();
 export type ClaudeSdkUsage = z.infer<typeof sdkUsageSchema>;
 
+const promptTokensSchema = z.number().nonnegative().nullish().catch(undefined);
+const claudePromptUsageSchema = z.object({
+  input_tokens: promptTokensSchema,
+  cache_read_input_tokens: promptTokensSchema,
+  cache_creation_input_tokens: promptTokensSchema,
+});
+export type ClaudePromptUsage = z.infer<typeof claudePromptUsageSchema>;
+
+export const claudeStreamPromptUsageSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("message_start"),
+    message: z.object({
+      id: z.string(),
+      usage: claudePromptUsageSchema.nullish(),
+    }),
+  }),
+  z.object({
+    type: z.literal("message_delta"),
+    usage: claudePromptUsageSchema.nullish(),
+  }),
+]);
+
 export const claudeModelUsageSchema = z.record(
   z.string(),
   z
@@ -357,7 +379,8 @@ export type ClaudeAssistantMessage = z.infer<
 
 export const claudeAssistantUsageMessageSchema = z
   .object({
-    usage: sdkUsageSchema.optional(),
+    id: z.string().optional(),
+    usage: claudePromptUsageSchema.nullish(),
   })
   .passthrough();
 
