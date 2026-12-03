@@ -6,7 +6,7 @@
 // source can be throttled by the provider while another still has fresh
 // numbers. `usage_limits` reads every source's cached measurement for the
 // provider (refresh: false, so it never forces a new check on the provider)
-// and returns the most recent successful one.
+// and returns the most recent successful one with quota windows.
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
@@ -53,7 +53,7 @@ const resourceSchema = z
   .passthrough();
 
 const limitsSchema = z.object({
-  /** The freshest successful measurement, or null when no source has one. */
+  /** The freshest successful measurement with quota windows, or null when no source has one. */
   usage: okUsageSchema.nullable(),
   /** Plugin id of the source the measurement came from. */
   source: z.string().nullable(),
@@ -104,6 +104,10 @@ export default async function plugin(bb: BbPluginApi) {
             if (!ok.success) {
               const reason = "message" in result.usage ? result.usage.message : result.usage.status;
               errors.push(`${pluginId}: ${String(reason)}`);
+              continue;
+            }
+            if (ok.data.windows.length === 0) {
+              errors.push(`${pluginId}: no quota windows reported`);
               continue;
             }
             const observedAt = result.observedAt;
