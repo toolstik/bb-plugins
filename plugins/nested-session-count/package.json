@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Nested Session Count",
-    "description": "Shows the number of direct child sessions beside the sidebar disclosure arrow.",
+    "description": "Shows the number of direct child sessions in the sidebar status area.",
     "branding": {
       "icon": "ListView"
     },
