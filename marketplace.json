@@ -59,7 +59,7 @@
     {
       "id": "nested-session-count",
       "displayName": "Nested Session Count",
-      "description": "Shows the number of direct child sessions in the sidebar status area.",
+      "description": "Shows the number of direct child sessions beside their parent thread titles in the sidebar.",
       "icon": "ListView",
       "author": {
         "name": "Viktor Tolstik",
