@@ -34,6 +34,7 @@ export function countStyles(counts: ReadonlyMap<string, number>): string {
       color: var(--muted-foreground); pointer-events: none;
       overflow: hidden; white-space: nowrap; text-overflow: ellipsis;`;
     const centerLabel = "position: absolute; inset-block-start: 50%; transform: translateY(-50%);";
+    const titleLabelGap = count < 100 ? "0.25rem" : "0.0625rem";
 
     // The label starts 1px after BB's 12px icon. The remaining 3px of the button,
     // the 8px row gap and the first 12px of the status slot give it 23px at rest.
@@ -52,7 +53,8 @@ export function countStyles(counts: ReadonlyMap<string, number>): string {
       ${hiddenItems} > ${precedingItem}::after {
         ${countLabel}
         ${centerLabel}
-        inset-inline-start: calc(100% + 0.0625rem); max-inline-size: 1.1875rem;
+        inset-inline-start: calc(100% + ${titleLabelGap});
+        max-inline-size: calc(1.25rem - ${titleLabelGap});
         letter-spacing: ${count >= 100 ? "-0.08em" : "normal"};
       }
       ${activeArrow} {
