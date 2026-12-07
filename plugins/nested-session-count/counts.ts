@@ -5,6 +5,7 @@ const trailing = "[data-sidebar-thread-trailing]";
 const status = `${trailing}:not(.hidden) > span > span > .bb-sidebar-hover-actions-fade`;
 const openActions = `${trailing} > span > span > .bb-sidebar-hover-actions[data-sidebar-hover-actions-open="true"]`;
 const disclosure = "button[data-sidebar-rename-anchor][aria-expanded]:enabled";
+const revealsArrow = ":is(:hover, :has(:focus-visible))";
 
 export function countChildren(threads: readonly Thread[]): Map<string, number> {
   const counts = new Map<string, number>();
@@ -20,30 +21,46 @@ export function countStyles(counts: ReadonlyMap<string, number>): string {
   const countRules = [...counts].map(([id, count]) => {
     const titleLink = `a[data-sidebar-thread-id="${CSS.escape(id)}"]`;
     const items = `> span:has(> ${titleLink}) > span`;
-    const row = `${threadRow}:has(> span > ${titleLink}):has(> span > span > ${disclosure}):has(> ${status}):not([data-sidebar-touch-armed="true"], :has(:focus-visible), :has(> ${openActions}))`;
-    const idleItems = `${row}:not(:hover) ${items}`;
-    const beforeHiddenArrow = `:is(span:has(> .bb-thread-title), [data-sidebar-thread-cross-project]):has(+ ${disclosure}[aria-expanded="true"].bb-sidebar-hover-actions-collapse)`;
+    const row = `${threadRow}:has(> span > ${titleLink}):has(> span > span > ${disclosure}):has(> ${status}):not([data-sidebar-touch-armed="true"])`;
+    const arrow = `${row} ${items} > ${disclosure}`;
+    const hiddenItems = `${row}:not(${revealsArrow}) ${items}`;
+    const hiddenArrow = `${disclosure}[aria-expanded="true"].bb-sidebar-hover-actions-collapse`;
+    const precedingItem = `:is(span:has(> .bb-thread-title), [data-sidebar-thread-cross-project]):has(+ ${hiddenArrow})`;
+    // An open menu alone keeps BB's expanded arrow hidden. Its count stays by the title.
+    const activeArrow = `:is(${row}${revealsArrow} ${items} > ${disclosure}, ${row}:has(> ${openActions}) ${items} > ${disclosure}[aria-expanded="false"])`;
 
-    // BB leaves 8px between the content and the 28px slot. Its 16px status sits at the far edge.
-    const countLabel = `content: "${count}"; position: absolute;
-      inset-inline-start: calc(100% + 0.0625rem); inset-block-start: 50%; transform: translateY(-50%);
-      max-inline-size: 1.1875rem; font-size: 0.5625rem; line-height: 1;
+    const countLabel = `content: "${count}"; font-size: 0.6875rem; line-height: 0.75rem;
       font-variant-numeric: tabular-nums; font-weight: 400;
       color: var(--muted-foreground); pointer-events: none;
       overflow: hidden; white-space: nowrap; text-overflow: ellipsis;`;
+    const centerLabel = "position: absolute; inset-block-start: 50%; transform: translateY(-50%);";
 
+    // The label starts 1px after BB's 12px icon. The remaining 3px of the button,
+    // the 8px row gap and the first 12px of the status slot give it 23px at rest.
     return `${row} > ${status} {
       justify-content: flex-end;
     }
-    @media (hover: hover) {
-      ${idleItems} > ${disclosure}[aria-expanded="false"]::before,
-      ${idleItems} > ${beforeHiddenArrow}::after {
-        ${countLabel}
-      }
+    ${arrow}::before {
+      ${countLabel}
+      ${centerLabel}
+      inset-inline-start: calc(100% - 0.1875rem); max-inline-size: 1.4375rem;
     }
-    @media (hover: none) {
-      ${row} ${items} > ${disclosure}::before {
+    @media (hover: hover) {
+      ${hiddenItems} > ${hiddenArrow}::before {
+        content: none;
+      }
+      ${hiddenItems} > ${precedingItem}::after {
         ${countLabel}
+        ${centerLabel}
+        inset-inline-start: calc(100% + 0.0625rem); max-inline-size: 1.1875rem;
+        letter-spacing: ${count >= 100 ? "-0.08em" : "normal"};
+      }
+      ${activeArrow} {
+        inline-size: auto; min-inline-size: 1.75rem; margin-inline-end: -0.5rem;
+        padding-inline-start: 0.25rem; justify-content: flex-start; column-gap: 0.0625rem;
+      }
+      ${activeArrow}::before {
+        position: static; transform: none; order: 1; flex: none;
       }
     }`;
   }).join("\n");
