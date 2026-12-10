@@ -260,7 +260,7 @@ interface SegmentLabelProps {
 }
 
 const SEGMENT_CLASS = "inline-flex items-center gap-1.5 whitespace-nowrap text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring rounded-sm";
-const TIP_CLASS = "max-w-[min(360px,calc(100vw-16px))] rounded-md border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md";
+const TIP_CLASS = "max-w-[min(360px,calc(100vw-16px))] rounded-md border border-border bg-popover text-xs text-popover-foreground shadow-md";
 
 function SegmentLabel({ label, percent, tone, details }: SegmentLabelProps) {
   return (
@@ -281,7 +281,7 @@ function Segment({ title, ...label }: SegmentLabelProps & { title: string }) {
       <Tooltip.Portal><Tooltip.Content
         data-bb-plugin="statusline" data-bb-plugin-root="statusline"
         side="top" sideOffset={6} collisionPadding={8}
-        className={TIP_CLASS}
+        className={`${TIP_CLASS} px-3 py-2`}
         style={{ zIndex: 2147483647, whiteSpace: "pre-line" }}>
         {title}
       </Tooltip.Content></Tooltip.Portal>
@@ -409,7 +409,7 @@ function CompactPopover({ sdk, threadId, thread, isRunning, title, label, onComp
           data-bb-plugin="statusline" data-bb-plugin-root="statusline"
           aria-label="Context usage"
           side="top" sideOffset={6} collisionPadding={8}
-          className={`${TIP_CLASS} w-80`}
+          className={`${TIP_CLASS} flex w-max flex-col-reverse gap-1 px-2 py-1 data-[side=bottom]:flex-col`}
           style={{ zIndex: 2147483647 }}
           onPointerEnter={() => clearTimeout(closeTimer.current)}
           onPointerLeave={closeAfterHover}
@@ -419,17 +419,21 @@ function CompactPopover({ sdk, threadId, thread, isRunning, title, label, onComp
           }}
           onOpenAutoFocus={(event) => { if (hoverOpened.current) event.preventDefault(); }}
           onCloseAutoFocus={(event) => { if (hoverOpened.current) event.preventDefault(); }}>
-          <div>{title}</div>
-          <p className="mt-1 min-h-4 leading-4 text-muted-foreground" role="status">{status}</p>
-          {error === null ? null : <p className="mt-1 text-red-500" role="alert">{error}</p>}
-          <button
-            ref={compactButton}
-            type="button"
-            aria-disabled={blocked}
-            className="mt-2 rounded-sm border border-border px-2 py-1 font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-disabled:opacity-50"
-            onClick={compact}>
-            Компакт
-          </button>
+          <div className="flex items-start gap-2">
+            <span className="min-w-0 leading-5">{title}</span>
+            <button
+              ref={compactButton}
+              type="button"
+              aria-disabled={blocked}
+              className="h-5 shrink-0 rounded-sm border border-border px-1.5 text-[11px] font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-disabled:opacity-50"
+              onClick={compact}>
+              Compact
+            </button>
+          </div>
+          <div className={status === null && error === null ? "sr-only" : "break-words [contain:inline-size]"}>
+            <p className="text-muted-foreground" role="status">{status}</p>
+            {error === null ? null : <p className="text-red-500" role="alert">{error}</p>}
+          </div>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
