@@ -12,8 +12,10 @@
 // window, and after a failure the last good numbers stay on screen.
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import * as Popover from "@radix-ui/react-popover";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { definePluginApp, experimental_Icon as Icon, useComposer, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
+import { canCompactThread, contextTone, isNativeCompactCommand } from "./context";
 import type { Limits, rpcContract, UsageWindow } from "./server";
 import { forecastDetails, limitUsageTone, projectedUsage, type UsageTone } from "./forecast";
 
@@ -25,6 +27,7 @@ const CLOCK_TICK_MS = 30_000;
 
 type Sdk = ReturnType<typeof useSdk>;
 type ContextUsage = NonNullable<Awaited<ReturnType<Sdk["threads"]["context"]>>["usage"]>;
+type Thread = Awaited<ReturnType<Sdk["threads"]["get"]>>;
 type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 type OkUsage = NonNullable<Limits["usage"]>;
 
@@ -104,18 +107,15 @@ function useLimits(rpc: Rpc, providerId: string | null, isRunning: boolean): Lim
   return state;
 }
 
-function useContextUsage(sdk: Sdk, threadId: string | null, isRunning: boolean): ContextUsage | null {
-  const [usage, setUsage] = useState<ContextUsage | null>(null);
-  useEffect(() => {
-    setUsage(null);
-  }, [threadId]);
+function useContextUsage(sdk: Sdk, threadId: string | null, isRunning: boolean, refresh: number): ContextUsage | null {
+  const [context, setContext] = useState<{ threadId: string; usage: ContextUsage | null } | null>(null);
   useEffect(() => {
     if (threadId === null) return;
     const controller = new AbortController();
     const load = () => {
       sdk.threads.context({ threadId, signal: controller.signal }).then(
         (result) => {
-          if (!controller.signal.aborted) setUsage(result.usage);
+          if (!controller.signal.aborted) setContext({ threadId, usage: result.usage });
         },
         () => {},
       );
@@ -126,25 +126,26 @@ function useContextUsage(sdk: Sdk, threadId: string | null, isRunning: boolean):
       controller.abort();
       clearInterval(timer);
     };
-  }, [sdk, threadId, isRunning]);
-  return usage;
+  }, [sdk, threadId, isRunning, refresh]);
+  return context?.threadId === threadId ? context.usage : null;
 }
 
-function useThreadProviderId(sdk: Sdk, threadId: string | null): string | null {
-  const [providerId, setProviderId] = useState<string | null>(null);
+function useThread(sdk: Sdk, threadId: string | null, isRunning: boolean): Thread | null {
+  const [thread, setThread] = useState<Thread | null>(null);
   useEffect(() => {
-    setProviderId(null);
     if (threadId === null) return;
     const controller = new AbortController();
     sdk.threads.get({ threadId, signal: controller.signal }).then(
       (thread) => {
-        if (!controller.signal.aborted) setProviderId(thread.providerId);
+        if (!controller.signal.aborted) setThread(thread);
       },
-      () => {},
+      () => {
+        if (!controller.signal.aborted) setThread(null);
+      },
     );
     return () => controller.abort();
-  }, [sdk, threadId]);
-  return providerId;
+  }, [sdk, threadId, isRunning]);
+  return thread?.id === threadId ? thread : null;
 }
 
 /** Model of the thread: the composer's picker, else the model of the latest requested turn. */
@@ -229,12 +230,6 @@ function windowLabel(window: UsageWindow): string {
   }
 }
 
-function contextTone(percent: number): UsageTone {
-  if (percent >= 80) return "red";
-  if (percent >= 65) return "yellow";
-  return "green";
-}
-
 const TEXT_COLOR: Record<UsageTone, string> = {
   green: "text-green-500",
   yellow: "text-yellow-500",
@@ -257,32 +252,36 @@ function Meter({ percent, tone }: { percent: number; tone: UsageTone }) {
   );
 }
 
-function Segment({
-  title,
-  label,
-  percent,
-  tone,
-  details,
-}: {
-  title: string;
+interface SegmentLabelProps {
   label: string;
   percent: number;
   tone: UsageTone;
   details: ReactNode;
-}) {
+}
+
+const SEGMENT_CLASS = "inline-flex items-center gap-1.5 whitespace-nowrap text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring rounded-sm";
+const TIP_CLASS = "max-w-[min(360px,calc(100vw-16px))] rounded-md border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md";
+
+function SegmentLabel({ label, percent, tone, details }: SegmentLabelProps) {
   return (
-    <Tooltip.Provider delayDuration={200}><Tooltip.Root><Tooltip.Trigger asChild><span tabIndex={0} className="inline-flex items-center gap-1.5 whitespace-nowrap text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring rounded-sm">
+    <>
       <span className={TEXT_COLOR[tone]}>{label}</span>
       <Meter percent={percent} tone={tone} />
-      <span className={TEXT_COLOR[tone]}>
-        {Math.round(percent)}%
-      </span>
+      <span className={TEXT_COLOR[tone]}>{Math.round(percent)}%</span>
       {details}
-    </span></Tooltip.Trigger>
+    </>
+  );
+}
+
+function Segment({ title, ...label }: SegmentLabelProps & { title: string }) {
+  return (
+    <Tooltip.Provider delayDuration={200}><Tooltip.Root><Tooltip.Trigger asChild>
+      <span tabIndex={0} className={SEGMENT_CLASS}><SegmentLabel {...label} /></span>
+    </Tooltip.Trigger>
       <Tooltip.Portal><Tooltip.Content
         data-bb-plugin="statusline" data-bb-plugin-root="statusline"
         side="top" sideOffset={6} collisionPadding={8}
-        className="max-w-[min(360px,calc(100vw-16px))] rounded-md border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md"
+        className={TIP_CLASS}
         style={{ zIndex: 2147483647, whiteSpace: "pre-line" }}>
         {title}
       </Tooltip.Content></Tooltip.Portal>
@@ -290,7 +289,161 @@ function Segment({
   );
 }
 
-function ContextSegment({ usage }: { usage: ContextUsage }) {
+function useCompactSupport(sdk: Sdk, thread: Thread | null, check: number) {
+  const projectId = thread?.projectId;
+  const provider = thread?.providerId;
+  const environmentId = thread?.environmentId ?? undefined;
+  const [support, setSupport] = useState<"checking" | "supported" | "unsupported" | "error">("checking");
+  useEffect(() => {
+    if (check === 0 || projectId === undefined || provider === undefined) return;
+    const controller = new AbortController();
+    setSupport("checking");
+    const workspace = environmentId === undefined ? {} : { environmentId };
+    sdk.projects.commands({ projectId, provider, ...workspace, signal: controller.signal }).then(
+      ({ commands }) => {
+        if (!controller.signal.aborted) setSupport(commands.some(isNativeCompactCommand) ? "supported" : "unsupported");
+      },
+      () => {
+        if (!controller.signal.aborted) setSupport("error");
+      },
+    );
+    return () => controller.abort();
+  }, [sdk, projectId, provider, environmentId, check]);
+  return support;
+}
+
+function CompactPopover({ sdk, threadId, thread, isRunning, title, label, onCompactStarted }: {
+  sdk: Sdk;
+  threadId: string;
+  thread: Thread | null;
+  isRunning: boolean;
+  title: string;
+  label: SegmentLabelProps;
+  onCompactStarted: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [supportCheck, setSupportCheck] = useState(0);
+  const [pending, setPending] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const requestPending = useRef(false);
+  const hoverOpened = useRef(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const compactButton = useRef<HTMLButtonElement>(null);
+  const support = useCompactSupport(sdk, thread, supportCheck);
+  const threadReady = canCompactThread(thread, isRunning);
+  const blocked = !threadReady || support !== "supported" || pending;
+
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+
+  function changeOpen(next: boolean) {
+    clearTimeout(closeTimer.current);
+    if (next && (supportCheck === 0 || support === "error")) setSupportCheck(supportCheck + 1);
+    setOpen(next);
+  }
+
+  function closeAfterHover() {
+    if (!hoverOpened.current) return;
+    // Let the pointer cross the space between the meter and the floating panel.
+    closeTimer.current = setTimeout(() => setOpen(false), 180);
+  }
+
+  async function compact() {
+    if (blocked || requestPending.current) return;
+    requestPending.current = true;
+    setPending(true);
+    setSubmitted(false);
+    setError(null);
+    try {
+      await sdk.threads.compact({ threadId });
+      setSubmitted(true);
+      onCompactStarted();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      requestPending.current = false;
+      setPending(false);
+    }
+  }
+
+  let status = null;
+  if (pending) status = "Запускается сжатие контекста…";
+  else if (isRunning) status = "Дождитесь завершения текущего хода";
+  else if (thread === null) status = "Состояние треда недоступно";
+  else if (!threadReady) status = "Сжатие контекста недоступно в текущем состоянии треда";
+  else if (support === "checking") status = "Проверяем поддержку…";
+  else if (support === "unsupported") status = "Провайдер не поддерживает ручное сжатие контекста";
+  else if (support === "error") status = "Не удалось проверить поддержку сжатия контекста";
+  else if (submitted) status = "Запрос на сжатие контекста принят";
+
+  return (
+    <Popover.Root open={open} onOpenChange={(next) => {
+      if (next) hoverOpened.current = false;
+      changeOpen(next);
+    }}>
+      <Popover.Trigger asChild>
+        <button
+          type="button"
+          className={`${SEGMENT_CLASS} cursor-pointer`}
+          aria-label={`Context usage: ${Math.round(label.percent)}%`}
+          onPointerEnter={(event) => {
+            if (event.pointerType === "touch") return;
+            clearTimeout(closeTimer.current);
+            if (!open) {
+              hoverOpened.current = true;
+              changeOpen(true);
+            }
+          }}
+          onPointerLeave={closeAfterHover}
+          onClick={(event) => {
+            if (open && hoverOpened.current) {
+              event.preventDefault();
+              compactButton.current?.focus();
+            }
+          }}>
+          <SegmentLabel {...label} />
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          data-bb-plugin="statusline" data-bb-plugin-root="statusline"
+          aria-label="Context usage"
+          side="top" sideOffset={6} collisionPadding={8}
+          className={`${TIP_CLASS} w-80`}
+          style={{ zIndex: 2147483647 }}
+          onPointerEnter={() => clearTimeout(closeTimer.current)}
+          onPointerLeave={closeAfterHover}
+          onFocusCapture={() => {
+            hoverOpened.current = false;
+            clearTimeout(closeTimer.current);
+          }}
+          onOpenAutoFocus={(event) => { if (hoverOpened.current) event.preventDefault(); }}
+          onCloseAutoFocus={(event) => { if (hoverOpened.current) event.preventDefault(); }}>
+          <div>{title}</div>
+          <p className="mt-1 min-h-4 leading-4 text-muted-foreground" role="status">{status}</p>
+          {error === null ? null : <p className="mt-1 text-red-500" role="alert">{error}</p>}
+          <button
+            ref={compactButton}
+            type="button"
+            aria-disabled={blocked}
+            className="mt-2 rounded-sm border border-border px-2 py-1 font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-disabled:opacity-50"
+            onClick={compact}>
+            Компакт
+          </button>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+function ContextSegment({ usage, sdk, threadId, thread, isRunning, onCompactStarted }: {
+  usage: ContextUsage;
+  sdk: Sdk;
+  threadId: string;
+  thread: Thread | null;
+  isRunning: boolean;
+  onCompactStarted: () => void;
+}) {
   const window = usage.modelContextWindow;
   const percent = window > 0 ? (usage.usedTokens / window) * 100 : 0;
   const compactAt = usage.snapshot?.autoCompactAtTokens ?? null;
@@ -301,19 +454,16 @@ function ContextSegment({ usage }: { usage: ContextUsage }) {
   ]
     .filter((part) => part !== null)
     .join(" · ");
-  return (
-    <Segment
-      title={title}
-      label="ctx"
-      percent={percent}
-      tone={contextTone(percent)}
-      details={
-        <span>
-          {formatTokens(usage.usedTokens)}/{formatTokens(window)}
-        </span>
-      }
-    />
-  );
+  const tone = contextTone(percent);
+  const label = {
+    label: "ctx",
+    percent,
+    tone,
+    details: <span>{formatTokens(usage.usedTokens)}/{formatTokens(window)}</span>,
+  };
+  return tone === "green"
+    ? <Segment title={title} {...label} />
+    : <CompactPopover sdk={sdk} threadId={threadId} thread={thread} isRunning={isRunning} title={title} label={label} onCompactStarted={onCompactStarted} />;
 }
 
 function WindowSegment({ window, observedAt, now, error }: { window: UsageWindow; observedAt: number | null; now: number; error: string | null }) {
@@ -399,17 +549,28 @@ function StatusLine() {
   const sdk = useSdk();
   const rpc = useRpc<typeof rpcContract>();
   const composer = useComposer();
+  const [contextRefresh, setContextRefresh] = useState(0);
   const threadId = composer.scope.kind === "new-thread" ? null : composer.scope.threadId;
-  const threadProviderId = useThreadProviderId(sdk, threadId);
-  const providerId = threadId === null ? (composer.selection?.providerId ?? null) : threadProviderId;
-  const context = useContextUsage(sdk, threadId, composer.isRunning);
+  const thread = useThread(sdk, threadId, composer.isRunning);
+  const providerId = threadId === null ? (composer.selection?.providerId ?? null) : (thread?.providerId ?? null);
+  const context = useContextUsage(sdk, threadId, composer.isRunning, contextRefresh);
   const limits = useLimits(rpc, providerId, composer.isRunning);
   const model = useThreadModel(sdk, threadId, composer.selection?.model ?? null, composer.isRunning);
   const now = useNow();
   if (context === null && (limits === null || (limits.usage === null && limits.error === null))) return null;
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-2 pb-1 font-mono text-[11px] tabular-nums leading-4">
-      {context === null ? null : <ContextSegment usage={context} />}
+      {context === null || threadId === null ? null : (
+        <ContextSegment
+          key={threadId}
+          usage={context}
+          sdk={sdk}
+          threadId={threadId}
+          thread={thread}
+          isRunning={composer.isRunning}
+          onCompactStarted={() => setContextRefresh((refresh) => refresh + 1)}
+        />
+      )}
       {limits === null ? null : <LimitsSegments limits={limits} model={model} now={now} />}
     </div>
   );

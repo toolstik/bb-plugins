@@ -21,10 +21,10 @@ bb plugin dev         # rebuild and reload on every save
 
 LiteLLM Agents 0.1.2 exposes key/user dollar budgets through the same usage contract. For a custom monetary window the label is the API-provided dollar limit (for example `$30`), followed by the used percent; spent dollars appear only in the tooltip with precise amounts. These are shared account expenses, including other LiteLLM clients. Existing five-hour and weekly labels remain unchanged.
 
-Segment details use a portaled tooltip on hover or keyboard focus, with a 200 ms hover delay and Escape to dismiss. Spending remains inside the tooltip.
+Quota meters and the green context meter show details on hover after 200 ms or on keyboard focus. Spending details appear in the quota tooltip. The yellow and red context meter opens a popup on hover with a `Компакт` button that starts native context compaction when the provider supports it and the thread is idle or errored. To open it with the keyboard, tab to the context meter and press Enter or Space. Press Escape to dismiss.
 
 The limit meter, percentage, and label always take their color from actual usage, using thresholds before rounding: green through 80%, yellow above 80% and below 98%, and red from 98%. The forecast affects only the warning indicator, which shows a yellow triangle or red circle for the corresponding forecast zone when actual usage exceeds 10%. At or below 10% actual usage, both warning icons stay hidden. The tooltip still shows the forecast.
 
 The tooltip uses compact separate rows for usage, reset time, and projected percentage. If projected usage exceeds 100%, it shows the estimated exhaustion date and local time, plus how many days, hours, and minutes before reset that occurs. The calculation divides the used percentage by the fraction of the quota period elapsed. Five-hour, daily, and weekly windows start one known duration before their reset time. The calculation uses the provider's measurement time or, if missing, the time the plugin received the measurement. It requires a known duration and a valid reset time in the future. No usage history is collected.
 
-Run forecast checks with `node --experimental-strip-types --test forecast.test.ts` (Node 22.6+).
+Run the tests with `node --experimental-strip-types --test *.test.ts` (Node 22.6+).
