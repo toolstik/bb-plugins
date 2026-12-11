@@ -367,14 +367,14 @@ function CompactPopover({ sdk, threadId, thread, isRunning, title, label, onComp
   }
 
   let status = null;
-  if (pending) status = "Запускается сжатие контекста…";
-  else if (isRunning) status = "Дождитесь завершения текущего хода";
-  else if (thread === null) status = "Состояние треда недоступно";
-  else if (!threadReady) status = "Сжатие контекста недоступно в текущем состоянии треда";
-  else if (support === "checking") status = "Проверяем поддержку…";
-  else if (support === "unsupported") status = "Провайдер не поддерживает ручное сжатие контекста";
-  else if (support === "error") status = "Не удалось проверить поддержку сжатия контекста";
-  else if (submitted) status = "Запрос на сжатие контекста принят";
+  if (!pending && !isRunning) {
+    if (thread === null) status = "Состояние треда недоступно";
+    else if (!threadReady) status = "Сжатие контекста недоступно в текущем состоянии треда";
+    else if (support === "checking") status = "Проверяем поддержку…";
+    else if (support === "unsupported") status = "Провайдер не поддерживает ручное сжатие контекста";
+    else if (support === "error") status = "Не удалось проверить поддержку сжатия контекста";
+    else if (submitted) status = "Запрос на сжатие контекста принят";
+  }
 
   return (
     <Popover.Root open={open} onOpenChange={(next) => {
