@@ -14,7 +14,7 @@ import {
 } from "./contract";
 
 const metadataBatchSize = 200;
-const storedColumnSchema = columnSchema.catch("backlog");
+const storedColumnSchema = columnSchema.catch("active");
 const toolName = "thread_kanban_move";
 
 const threadPositional = {
@@ -57,7 +57,8 @@ export default function plugin(bb: BbPluginApi) {
       });
       const stored = new Map(threads.map(({ threadId, metadata }) => [threadId, metadata.column]));
       for (const threadId of batch) {
-        result[threadId] = storedColumnSchema.parse(stored.get(threadId));
+        const column = stored.get(threadId);
+        result[threadId] = storedColumnSchema.parse(column === "blocked" ? "waiting" : column);
       }
     }
     return result;
@@ -154,7 +155,7 @@ export default function plugin(bb: BbPluginApi) {
       skills: ["thread-kanban"],
       instructions: [
         `For substantive tasks, update your own thread's Kanban card with \`${toolName}\`. If that tool is unavailable, run \`bb thread-kanban move <column>\` from your thread.`,
-        "Move it to `in-progress` when you start or resume work, `blocked` when work cannot continue, and `done` when the task is complete.",
+        "Use `active` when starting or resuming work, `waiting` when input or an external dependency blocks progress, and `done` only after completing the task.",
         "Leave the card unchanged during casual chat.",
       ].join(" "),
     };

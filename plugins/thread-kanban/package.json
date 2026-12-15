@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-thread-kanban",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "keywords": [
     "bb-plugin"
@@ -13,7 +13,8 @@
     "name": "Thread Kanban",
     "description": "Track bb threads on a Kanban board and let agents move their cards as work progresses.",
     "branding": {
-      "icon": "Columns"
+      "icon": "./assets/icon.svg",
+      "experimental_icons": { "board": "./assets/icon.svg" }
     },
     "server": "./server.ts",
     "app": "./app.tsx",

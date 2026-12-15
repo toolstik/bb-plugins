@@ -2,9 +2,8 @@ import type { PluginRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 export const columns = [
-  { id: "backlog", label: "Backlog" },
-  { id: "in-progress", label: "In progress" },
-  { id: "blocked", label: "Blocked" },
+  { id: "active", label: "Active" },
+  { id: "waiting", label: "Waiting" },
   { id: "done", label: "Done" },
 ] as const;
 

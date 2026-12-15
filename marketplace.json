@@ -147,7 +147,9 @@
       "id": "thread-kanban",
       "displayName": "Thread Kanban",
       "description": "Track bb threads on a Kanban board and let agents move their cards as work progresses.",
-      "icon": "Columns",
+      "icon": {
+        "url": "./plugins/thread-kanban/assets/icon.svg"
+      },
       "author": {
         "name": "Viktor Tolstik",
         "github": "toolstik"
