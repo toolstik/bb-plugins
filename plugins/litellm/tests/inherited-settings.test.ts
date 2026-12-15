@@ -14,9 +14,9 @@ function fixture() {
     calls.push(pluginId); if (unavailable) throw new Error("source unavailable");
     return { ok: true as const, schema: {}, values: settings[pluginId]! };
   } } } });
-  function options(id: string, plan = false) {
+  function options(id: string, plan = false, threadId = "t1", streamDiagnosticsThreadId = "") {
     const declaration = host.harness.registrations.providerRegistrations.find(p => p.id === id)!;
-    return declaration.deriveProviderOptions!({ threadId: "t1", projectId: "p1", model: "corporate-model", permissionMode: "accept-edits", settings: {}, ...(plan ? { promptMode: "plan" as const } : {}) });
+    return declaration.deriveProviderOptions!({ threadId, projectId: "p1", model: "corporate-model", permissionMode: "accept-edits", settings: { streamDiagnosticsThreadId }, ...(plan ? { promptMode: "plan" as const } : {}) });
   }
   async function dispatch(providerId: string) {
     const context = makeMessageDispatchHookContext();
@@ -30,13 +30,34 @@ it("inherits independent native behavior settings, including disabling subagents
     await plugin(f.bb);
     expect(f.options("litellm-claude-code", true)).toEqual({ memoryEnabled: false, providerSubagentsEnabled: false,
       workflowsEnabled: false, disable1MContext: true, chromeEnabled: true, artifactsEnabled: false,
-      sandboxEnabled: false, fullAccessApprovalsEnabled: true, commandDescriptionsEnabled: true, claudeCodePermissionMode: "plan" });
+      sandboxEnabled: false, fullAccessApprovalsEnabled: true, commandDescriptionsEnabled: true, claudeCodePermissionMode: "plan", streamDiagnostics: false });
     expect(f.options("litellm-codex")).toEqual({ memoryEnabled: true, providerSubagentsEnabled: true });
     expect(f.options("litellm-claude-code")).not.toHaveProperty("claudeCodePermissionMode");
     const declarations = f.harness.registrations.providerRegistrations;
     expect(declarations.map(p => p.id)).toEqual(["litellm-claude-code", "litellm-codex"]);
     expect(declarations[0]!.experimental_bridgeOptions).toMatchObject({ engine: "claude-code", baseUrl: "https://llm.finstar-ai.cc" });
     expect(JSON.stringify(f.options("litellm-claude-code"))).not.toContain("test-secret");
+  } finally { await f.harness.lifecycle.dispose(); }
+});
+it("derives the diagnostics flag from the current setting without replacing providers", async () => {
+  const f = fixture();
+  try {
+    await plugin(f.bb);
+    const threadId = "thr_abcdefghij";
+    const registrations = [...f.harness.registrations.providerRegistrations];
+    const set = (value: string | null) => f.harness.behavior.setSettings({ streamDiagnosticsThreadId: value });
+    await expect(set(threadId + "\n")).rejects.toThrow();
+    await expect(set("thr_0000000000")).rejects.toThrow();
+    await set(threadId);
+    expect(f.options("litellm-claude-code", false, threadId, threadId).streamDiagnostics).toBe(true);
+    expect(f.options("litellm-claude-code", false, "thr_bcdefghijk", threadId).streamDiagnostics).toBe(false);
+    expect(f.options("litellm-codex", false, threadId, threadId)).not.toHaveProperty("streamDiagnostics");
+    await set(null);
+    expect(f.options("litellm-claude-code", false, threadId).streamDiagnostics).toBe(false);
+    expect(registrations[0]!.experimental_bridgeOptions).not.toHaveProperty("streamDiagnostics");
+    for (const [index, registration] of registrations.entries()) {
+      expect(f.harness.registrations.providerRegistrations[index]).toBe(registration);
+    }
   } finally { await f.harness.lifecycle.dispose(); }
 });
 it("rereads only the selected original provider before each corporate dispatch and leaves personal dispatches alone", async () => {

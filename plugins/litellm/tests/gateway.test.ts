@@ -176,4 +176,20 @@ describe("corporate gateway", () => {
     await rm(keyFile);
     expect((await fetch(`${proxy.baseUrl}/v1/models`, { headers })).status).toBe(502);
   });
+  it("keeps delivering responses when the diagnostics recorder fails", async () => {
+    const stream = 'data: {"type":"message_stop"}\n\n';
+    const { options } = await fixture((_req, res) => res.writeHead(200, { "content-type": "text/event-stream" }).end(stream));
+    let attempted = false;
+    const proxy = new GatewayProxy({ ...options, engine: "claude-code" }, () => {
+      attempted = true;
+      throw new Error("recording unavailable");
+    });
+    await proxy.start();
+    cleanup.push(() => proxy.close());
+    const threadId = "thr_abcdefghij";
+    proxy.setStreamDiagnostics(threadId, true);
+    const response = await fetch(proxy.baseUrl + "/v1/messages", { method: "POST", headers: { "x-api-key": proxy.tokenForThread(threadId) } });
+    expect(await response.text()).toBe(stream);
+    expect(attempted).toBe(true);
+  });
 });

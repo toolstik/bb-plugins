@@ -34,6 +34,8 @@ vi.mock("../vendor/claude-code/bridge/session-fork.js", async (importOriginal) =
 }));
 
 import { createCorporateBridge } from "../src/bridge.js";
+import { corporateClaudeEnv } from "../src/runtime.js";
+import { streamDiagnosticRecord, streamDiagnosticsExtension } from "../src/stream-diagnostics-contract.js";
 import { createBridgeFixture } from "./bridge-fixture.js";
 let bridge: ReturnType<typeof createCorporateBridge>;
 let fixture: Awaited<ReturnType<typeof createBridgeFixture>>;
@@ -47,7 +49,7 @@ function asSdkMessage(message: Record<string, unknown>): SDKMessage {
 
 interface ScriptedClaudeQueryCall {
   prompt: AsyncIterable<SDKUserMessage>;
-  options: { resume?: string; sessionId?: string; forkSession?: boolean };
+  options: { resume?: string; sessionId?: string; forkSession?: boolean; env?: Record<string, string> };
 }
 
 let scriptedTurnCounter = 0;
@@ -402,4 +404,159 @@ it("preserves context through empty SDK usage and publishes per-request streamin
   expect(reset).toContainEqual({ kind: "context.cleared" });
   expect(reset.filter((entry) => entry.kind === "contextWindow").map((entry) => entry.used))
     .toEqual([1500]);
+});
+
+it("captures only opted-in scoped Claude requests without changing streaming bytes or recording payload text", async () => {
+  const threadId = "thr_abcdefghij";
+  const toolId = "toolu_01MatchedToolId";
+  const unmatchedId = "toolu_01UnmatchedId";
+  const command = "private command data";
+  const explanation = "private classifier explanation";
+  const text = "private model output 🔒";
+  const frame = (payload: object) => `data: ${JSON.stringify(payload)}\r\n\r\n`;
+  const toolStart = frame({ type: "content_block_start", content_block: { type: "tool_use", id: toolId, name: "Bash", input: { command } } });
+  const terminal = frame({ type: "message_delta", delta: { stop_reason: "tool_use" } }) + frame({ type: "message_stop" });
+  const result = { type: "dangerous_tool_use", status: { type: "available", tool_uses: {
+    [toolId]: { type: "evaluated", outcome: "not_flagged", explanation },
+    [unmatchedId]: { type: "evaluated", outcome: "flagged", explanation },
+  } } };
+  const validStream = Buffer.from(toolStart
+    + frame({ type: "content_block_delta", delta: { type: "text_delta", text } })
+    + `event: message_delta\r\ndata: {"type":"message_delta",\r\ndata: "delta":{"safeguard_results":${JSON.stringify([result])}}}\r\n\r\n`
+    + terminal);
+  const unfinished = Buffer.from(toolStart + terminal.slice(0, -2));
+  const oversized = Buffer.from("data: " + "x".repeat(100_000) + "\n\ndata: {invalid}\n\n" + toolStart + terminal);
+  const streamError = Buffer.from(frame({ type: "error", error: { type: "overloaded_error", message: explanation } }));
+  const requestBody = JSON.stringify({ model: "test-model", stream: true, safeguards: [{ type: "dangerous_tool_use", explanation }], messages: [{ role: "user", content: command }] });
+  const received: Buffer[] = [];
+  const finishUpstream = Promise.withResolvers<void>();
+  const split = validStream.indexOf(13) + 1;
+  fixture.serveMessages((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", chunk => chunks.push(chunk));
+    req.on("end", () => {
+      received.push(Buffer.concat(chunks));
+      if (req.url?.endsWith("?error")) {
+        res.writeHead(429, { "x-litellm-call-id": "c86e6680-8b9f-44ef-86d0-b4ef083e1a84", "x-request-id": "req_01RateLimited" }).end(explanation);
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": "text/event-stream",
+        "x-litellm-version": "1.108.12",
+        "request-id": "req_01RequestId",
+        "x-request-id": "sk-private-invalid-header",
+      });
+      if (req.url?.endsWith("?paused")) {
+        res.write(validStream.subarray(0, split));
+        void finishUpstream.promise.then(() => res.end(validStream.subarray(split)));
+      } else if (req.url?.endsWith("?unfinished")) res.end(unfinished);
+      else if (req.url?.endsWith("?oversized")) res.end(oversized);
+      else if (req.url?.endsWith("?no-result")) res.end(terminal);
+      else if (req.url?.endsWith("?stream-error")) res.end(streamError);
+      else res.end(validStream);
+    });
+  });
+
+  const options = { permissionMode: "full", permissionScope: "full", approvalReviewer: null, permissionEscalation: null };
+  function send(id: number, method: string, params: object) {
+    handleLine(JSON.stringify({ jsonrpc: "2.0", id, method, params: { threadId, ...params } }));
+  }
+  send(1, "thread/start", { cwd: workspaceDir, instructionMode: "append", options });
+  const providerThreadId = await vi.waitFor(() => {
+    const response = output.messages.find(message => message.id === 1);
+    expect(response?.result).toHaveProperty("providerThreadId");
+    return (response!.result as { providerThreadId: string }).providerThreadId;
+  });
+  async function turn(id: number, streamDiagnostics: boolean) {
+    send(id, "turn/start", { providerThreadId, clientRequestId: `creq_aaaaaaaaa${id}`,
+      input: [{ type: "text", text: "diagnostic test", mentions: [] }], options: { ...options, providerOptions: { streamDiagnostics } } });
+    await vi.waitFor(() => expect(output.messages.find(message => message.id === id)?.result).toMatchObject({ threadId }));
+  }
+  function diagnostics() {
+    return output.messages.filter(message => message.method === THREAD_DELTA_NOTIFICATION_METHOD)
+      .map(message => threadDeltaNotificationParamsSchema.parse(message.params))
+      .filter(params => params.threadId === threadId)
+      .flatMap(params => params.deltas.flatMap(delta => delta.kind === "extension.state" && delta.extensionKind === streamDiagnosticsExtension
+        ? [streamDiagnosticRecord.parse(delta.payload)] : []));
+  }
+  await turn(2, false);
+  const env = (queryMock.mock.calls[0]![0] as ScriptedClaudeQueryCall).options.env!;
+  const sendHttp = (path: string, token = env.ANTHROPIC_AUTH_TOKEN) => fetch(env.ANTHROPIC_BASE_URL + path, {
+    method: "POST",
+    headers: { "x-api-key": token!, "anthropic-version": "2023-06-01", "anthropic-beta": "dangerous-tool-use-2026-09-03,other" },
+    body: requestBody,
+  });
+  async function expectWire(response: Response, bytes: Buffer) {
+    expect(Buffer.from(await response.arrayBuffer()).equals(bytes)).toBe(true);
+  }
+  await expectWire(await sendHttp("/v1/messages"), validStream);
+  expect(diagnostics()).toEqual([]);
+
+  await turn(3, true);
+  const other = corporateClaudeEnv(undefined, "thr_bcdefghijk").ANTHROPIC_AUTH_TOKEN;
+  await expectWire(await sendHttp("/v1/messages", other), validStream);
+  await expectWire(await sendHttp("/v1/messages", corporateClaudeEnv().ANTHROPIC_AUTH_TOKEN), validStream);
+  await expectWire(await sendHttp("/v1/messages/count_tokens"), validStream);
+  expect((await sendHttp("/v1/messages", "invalid")).status).toBe(401);
+  expect(diagnostics()).toEqual([]);
+
+  const reader = (await sendHttp("/v1/messages?paused")).body!.getReader();
+  const chunks: Buffer[] = [];
+  try {
+    const { value } = await reader.read();
+    expect(value?.byteLength).toBeGreaterThan(0);
+    chunks.push(Buffer.from(value!));
+    expect(diagnostics()).toEqual([]);
+  } finally {
+    finishUpstream.resolve();
+  }
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    chunks.push(Buffer.from(value));
+  }
+  expect(Buffer.concat(chunks).equals(validStream)).toBe(true);
+  expect(received.every(body => body.equals(Buffer.from(requestBody)))).toBe(true);
+
+  const [record] = await vi.waitFor(() => {
+    const records = diagnostics();
+    expect(records).toHaveLength(1);
+    return records;
+  });
+  expect(record).toMatchObject({
+    model: "test-model", anthropicVersion: "2023-06-01", gatewayVersion: "1.108.12", requestIds: { "request-id": "req_01RequestId" },
+    betaRequested: true, safeguardBetaRequested: true, safeguardsRequested: true, httpStatus: 200, upstreamStatus: 200,
+    result: "complete", messageDelta: true, messageStop: true, safeguards: "available", captureLimited: false,
+    tools: [{ id: toolId, verdict: { status: "evaluated", outcome: "not_flagged" } }], toolsWithoutVerdict: [],
+    headersMs: expect.any(Number), firstByteMs: expect.any(Number), terminalDeltaMs: expect.any(Number), messageStopMs: expect.any(Number),
+  });
+  const serialized = JSON.stringify(record);
+  for (const value of [command, text, explanation, "Bash", unmatchedId, "sk-private-invalid-header", env.ANTHROPIC_AUTH_TOKEN!, "conformance-only-key"]) {
+    expect(serialized).not.toContain(value);
+  }
+
+  await expectWire(await sendHttp("/v1/messages?unfinished"), unfinished);
+  await expectWire(await sendHttp("/v1/messages?oversized"), oversized);
+  await expectWire(await sendHttp("/v1/messages?no-result"), Buffer.from(terminal));
+  await expectWire(await sendHttp("/v1/messages?stream-error"), streamError);
+  const failed = await sendHttp("/v1/messages?error");
+  expect(failed.status).toBe(429);
+  expect(await failed.text()).not.toContain(explanation);
+  await vi.waitFor(() => expect(diagnostics()).toHaveLength(6));
+  const records = diagnostics();
+  expect(new Set(records.map(row => row.id)).size).toBe(6);
+  expect(records.slice(1)).toMatchObject([
+    { result: "incomplete_stream", messageDelta: true, messageStop: false, safeguards: "incomplete", toolsWithoutVerdict: [toolId] },
+    { result: "complete", captureLimited: true, safeguards: "incomplete", toolsWithoutVerdict: [toolId] },
+    { result: "complete", safeguards: "no_result", tools: [] },
+    { result: "stream_error", streamError: "overloaded_error", safeguards: "incomplete" },
+    { result: "http_error", safeguards: "not_observed", httpStatus: 429, requestIds: { "x-litellm-call-id": "c86e6680-8b9f-44ef-86d0-b4ef083e1a84", "x-request-id": "req_01RateLimited" } },
+  ]);
+  expect(JSON.stringify(records)).not.toContain(explanation);
+
+  await turn(4, false);
+  await expectWire(await sendHttp("/v1/messages"), validStream);
+  expect(diagnostics()).toHaveLength(6);
+  const residentQueries = queryMock.mock.calls.filter(([call]) => !(call as ScriptedClaudeQueryCall).options.forkSession);
+  expect(residentQueries).toHaveLength(1);
 });

@@ -6,6 +6,7 @@ import type { BbPluginApi, PluginProviderDeclaration } from "@get-bb/plugin-sdk"
 import { z } from "zod";
 import { corporateBaseUrl, normalizedBaseUrl } from "./src/config.js";
 import { codexExtensionKinds } from "./vendor/codex/extension-kinds.js";
+import { bbThreadId, streamDiagnosticRecord, streamDiagnosticsKind } from "./src/stream-diagnostics-contract.js";
 
 const jsonObject = z.string().refine(value => {
   try { return z.record(z.string(), z.string().min(1)).safeParse(JSON.parse(value)).success; } catch { return false; }
@@ -25,6 +26,7 @@ export default async function plugin(bb: BbPluginApi) {
     modelAliases: { type: "string", label: "Catalog name to canonical ID mapping (JSON)", default: "{}", experimental_multiline: true, experimental_schema: jsonObject },
     claudeModels: { type: "string", label: "Claude Code model allowlist (JSON)", default: "[]", experimental_multiline: true, experimental_schema: jsonList },
     codexModels: { type: "string", label: "Codex model allowlist (JSON)", default: "[]", experimental_multiline: true, experimental_schema: jsonList },
+    streamDiagnosticsThreadId: { type: "string", label: "Claude Code stream diagnostics thread ID", description: "Leave empty to disable. Applies on the next turn of the selected BB thread.", default: "", experimental_schema: z.string().refine(value => value === "" || bbThreadId.safeParse(value).success, "Enter a BB thread ID or leave empty.") },
   });
   const host = bb.hosts.experimental_client({ contract: credentialHostContract });
   bb.rpc.register(credentialRpcContract, {
@@ -89,13 +91,20 @@ export default async function plugin(bb: BbPluginApi) {
         reasoningLevels: effortLabels,
         composerActions: ["plan"], models: { scope: "host" },
         strings: { signInHint: "Set the private LiteLLM credential file in plugin settings.", expiredHint: "Renew the LiteLLM virtual key in the private credential file.", installUrl: isClaude ? "https://claude.com/claude-code" : "https://developers.openai.com/codex/cli" },
-        ...(isClaude ? { completedTurnDisplay: "flat" as const } : { extensionKinds: codexExtensionKinds }),
+        ...(isClaude ? { completedTurnDisplay: "flat" as const, extensionKinds: { [streamDiagnosticsKind]: { state: streamDiagnosticRecord } } } : { extensionKinds: codexExtensionKinds }),
         env: { passthrough: ["BB_CLAUDE_CODE_EXECUTABLE"] },
-        deriveProviderOptions: context => inherited.options(engine, context.promptMode),
+        deriveProviderOptions: context => ({
+          ...inherited.options(engine, context.promptMode),
+          ...(isClaude ? { streamDiagnostics: context.settings.streamDiagnosticsThreadId === context.threadId && bbThreadId.safeParse(context.threadId).success } : {}),
+        }),
       };
       registrations.push(bb.providers.register(declaration));
     }
   }
   register(await settings.get());
-  settings.onChange(next => register(next));
+  settings.onChange((next, previous) => {
+    const { streamDiagnosticsThreadId: _next, ...gateway } = next;
+    const { streamDiagnosticsThreadId: _previous, ...previousGateway } = previous;
+    if (Object.entries(gateway).some(([key, value]) => value !== previousGateway[key as keyof typeof previousGateway])) register(next);
+  });
 }

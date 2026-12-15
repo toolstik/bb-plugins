@@ -5,13 +5,15 @@ import {
   threadStartParamsSchema, threadResumeParamsSchema, threadForkParamsSchema,
   turnStartParamsSchema, turnSteerParamsSchema, threadStopParamsSchema, threadDiscardParamsSchema,
   skillsConfigureParamsSchema,
-  type ProviderBridgeContext, type ProviderBridgeEntry,
+  createBridgeIo, THREAD_DELTA_NOTIFICATION_METHOD,
+  type ProviderBridgeContext, type ProviderBridgeEntry, type ThreadDeltaNotificationParams,
 } from "@get-bb/plugin-sdk/provider-bridge";
 import { parseOptions, type GatewayOptions } from "./config.js";
 import { CatalogClient } from "./catalog.js";
 import { reasoningSelection } from "./effort.js";
 import { GatewayProxy } from "./proxy.js";
 import { setGatewayProxy } from "./runtime.js";
+import { streamDiagnosticRecord, streamDiagnosticsExtension } from "./stream-diagnostics-contract.js";
 
 function result(id: unknown, value: unknown) { process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: value }) + "\n"); }
 function error(id: unknown, code: number, message: string) { process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }) + "\n"); }
@@ -26,6 +28,7 @@ export function createCorporateBridge(): ProviderBridgeEntry & { dispose(): Prom
   let skills: unknown;
   let closeDelegate: (() => void | Promise<void>) | undefined;
   const catalog = new CatalogClient();
+  const { send } = createBridgeIo<{ jsonrpc: "2.0"; method: typeof THREAD_DELTA_NOTIFICATION_METHOD; params: ThreadDeltaNotificationParams }>();
   async function configure(raw: unknown): Promise<GatewayOptions> {
     const options = parseOptions(raw);
     if (configured && JSON.stringify(configured) !== JSON.stringify(options)) throw new Error("Corporate bridge configuration changed. Reopen this session.");
@@ -36,7 +39,14 @@ export function createCorporateBridge(): ProviderBridgeEntry & { dispose(): Prom
     if (delegate) return;
     if (initializing) return initializing;
     initializing = (async () => {
-      gateway = new GatewayProxy(options);
+      gateway = new GatewayProxy(options, (threadId, record) => {
+        const parsed = streamDiagnosticRecord.safeParse(record);
+        if (!parsed.success) return;
+        // Extension state is thread-scoped in BB. No active provider turn ID is needed.
+        send({ jsonrpc: "2.0", method: THREAD_DELTA_NOTIFICATION_METHOD, params: { threadId,
+          deltas: [{ kind: "extension.state", extensionKind: streamDiagnosticsExtension, payload: parsed.data }],
+        } });
+      });
       await gateway.start();
       setGatewayProxy(gateway);
       const module = options.engine === "codex"
@@ -96,6 +106,7 @@ export function createCorporateBridge(): ProviderBridgeEntry & { dispose(): Prom
         canInstall: false, canUpdate: false, loginCommand: null, localLoginCommand: null } }); return;
     }
     let selection: ReturnType<typeof reasoningSelection>;
+    let trustedModel: string | undefined;
     // Never let a missing key or empty catalog fall through to a personal login.
     if (["thread/start", "thread/resume", "thread/fork", "turn/start", "turn/steer"].includes(method)) {
       const list = await catalog.list(options);
@@ -105,15 +116,18 @@ export function createCorporateBridge(): ProviderBridgeEntry & { dispose(): Prom
         if (options.modelAllowlist.length && !list.models.some(model => model.model === params.options.model)) throw new Error("Selected model is outside the corporate model allowlist.");
         if (method === "turn/start") {
           const model = list.models.find(item => item.model === params.options.model);
+          trustedModel = model?.model;
           selection = reasoningSelection(params.options.model, params.options.reasoningLevel, model?.supportedReasoningEfforts ?? []);
         }
         delete params.options.reasoningLevel; delete params.options.serviceTier;
       }
     }
     await ensureDelegate(options);
-    if (method === "turn/start" || method === "thread/discard" || (method === "thread/stop" && params.intent === "release")) {
+    const releasesThread = method === "thread/discard" || (method === "thread/stop" && params.intent === "release");
+    if (method === "turn/start" || releasesThread) {
       // Steer injects into an existing turn. Keep that turn's selected effort.
       gateway!.setReasoning(params.threadId, selection);
+      gateway!.setStreamDiagnostics(params.threadId, method === "turn/start" && raw?.streamDiagnostics === true, trustedModel);
     }
     delegate!.handleLine(JSON.stringify(parsed));
   }
