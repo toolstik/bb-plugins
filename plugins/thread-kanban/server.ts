@@ -9,12 +9,12 @@ import {
   columnTag,
   contract,
   moveSchema,
+  normalizeStoredColumn,
   threadIdSchema,
   type Column,
 } from "./contract";
 
 const metadataBatchSize = 200;
-const storedColumnSchema = columnSchema.catch("active");
 const toolName = "thread_kanban_move";
 
 const threadPositional = {
@@ -57,8 +57,7 @@ export default function plugin(bb: BbPluginApi) {
       });
       const stored = new Map(threads.map(({ threadId, metadata }) => [threadId, metadata.column]));
       for (const threadId of batch) {
-        const column = stored.get(threadId);
-        result[threadId] = storedColumnSchema.parse(column === "blocked" ? "waiting" : column);
+        result[threadId] = normalizeStoredColumn(stored.get(threadId));
       }
     }
     return result;
@@ -81,6 +80,7 @@ export default function plugin(bb: BbPluginApi) {
   }
 
   bb.rpc.register(contract, {
+    cardColumns: ({ keys }, { experimental_signal }) => readColumns(keys, experimental_signal),
     columns: ({ keys }, { experimental_signal }) => readColumns(keys, experimental_signal),
     move: ({ threadId, column }, { experimental_signal }) =>
       moveThread(threadId, column, experimental_signal),

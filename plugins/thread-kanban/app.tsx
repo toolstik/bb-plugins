@@ -8,7 +8,7 @@ import {
   experimental_useSidebarThreads,
 } from "@get-bb/plugin-sdk/app";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
-import { columns, contract } from "./contract";
+import { columns, contract, normalizeStoredColumn } from "./contract";
 import type { Column } from "./contract";
 import { reorderColumnCards, useBoardPreferences } from "./preferences";
 import "./board.css";
@@ -193,16 +193,18 @@ function Board() {
     (project === ALL_PROJECTS || projectKey(thread.projectId, personalId) === project)
   )), [threads, showChildren, project, personalId]);
   const keys = useMemo(() => visibleThreads.map(({ id }) => id), [visibleThreads]);
-  const query = experimental_useRpcKeyedQuery({ contract, method: "columns", keys });
+  const query = experimental_useRpcKeyedQuery({ contract, method: "cardColumns", keys });
   const { mutate, pendingInputs } = experimental_useRpcMutation({
     contract,
     method: "move",
     optimistic: ({ threadId, column }, cache) => {
-      cache.updateKey("columns", threadId, () => column);
+      cache.updateKey("cardColumns", threadId, () => column);
     },
   });
   const pendingIds = new Set(pendingInputs.map(({ threadId }) => threadId));
-  const assignments = query.data;
+  const assignments = useMemo(() => query.data && Object.fromEntries(
+    Object.entries(query.data).map(([threadId, column]) => [threadId, normalizeStoredColumn(column)]),
+  ), [query.data]);
   const { rows, counts, total: displayedTotal } = useMemo(() => {
     const grouped = new Map<string, ReturnType<typeof createRow>>();
     const counts: Record<Column, number> = { active: 0, waiting: 0, done: 0 };
