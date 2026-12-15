@@ -13,7 +13,7 @@ import { CatalogClient } from "./catalog.js";
 import { reasoningSelection } from "./effort.js";
 import { GatewayProxy } from "./proxy.js";
 import { setGatewayProxy } from "./runtime.js";
-import { streamDiagnosticRecord, streamDiagnosticsExtension } from "./stream-diagnostics-contract.js";
+import { bbThreadId, streamDiagnosticRecord, streamDiagnosticsExtension, streamDiagnosticsOption } from "./stream-diagnostics-contract.js";
 
 function result(id: unknown, value: unknown) { process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: value }) + "\n"); }
 function error(id: unknown, code: number, message: string) { process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }) + "\n"); }
@@ -28,6 +28,8 @@ export function createCorporateBridge(): ProviderBridgeEntry & { dispose(): Prom
   let skills: unknown;
   let closeDelegate: (() => void | Promise<void>) | undefined;
   const catalog = new CatalogClient();
+  const diagnosticsChoices = new Map<string, boolean>();
+  const restoredDiagnostics = new Set<string>();
   const { send } = createBridgeIo<{ jsonrpc: "2.0"; method: typeof THREAD_DELTA_NOTIFICATION_METHOD; params: ThreadDeltaNotificationParams }>();
   async function configure(raw: unknown): Promise<GatewayOptions> {
     const options = parseOptions(raw);
@@ -127,7 +129,28 @@ export function createCorporateBridge(): ProviderBridgeEntry & { dispose(): Prom
     if (method === "turn/start" || releasesThread) {
       // Steer injects into an existing turn. Keep that turn's selected effort.
       gateway!.setReasoning(params.threadId, selection);
-      gateway!.setStreamDiagnostics(params.threadId, method === "turn/start" && raw?.streamDiagnostics === true, trustedModel);
+    }
+    if (releasesThread) {
+      diagnosticsChoices.delete(params.threadId);
+      restoredDiagnostics.delete(params.threadId);
+      gateway!.setStreamDiagnostics(params.threadId, false);
+    } else if (options.engine === "claude-code" && bbThreadId.safeParse(params.threadId).success) {
+      const restore = raw?.restoreStreamDiagnostics === true;
+      if (restore && (method === "thread/start" || method === "thread/resume")) restoredDiagnostics.add(params.threadId);
+      if (method === "turn/start") {
+        const restored = restoredDiagnostics.delete(params.threadId) || restore;
+        const previous = diagnosticsChoices.get(params.threadId);
+        const requested = params.options?.sessionOptions?.[streamDiagnosticsOption.id];
+        const enabled = typeof requested === "boolean" ? requested : previous ?? restored;
+        gateway!.setStreamDiagnostics(params.threadId, enabled, trustedModel);
+        if (previous !== enabled) {
+          diagnosticsChoices.set(params.threadId, enabled);
+          // BB uses this state for the native menu and to settle its pending selection.
+          send({ jsonrpc: "2.0", method: THREAD_DELTA_NOTIFICATION_METHOD, params: { threadId: params.threadId,
+            deltas: [{ kind: "extension.state", extensionKind: "bb/session-options", payload: { options: [{ ...streamDiagnosticsOption, value: enabled }] } }],
+          } });
+        }
+      }
     }
     delegate!.handleLine(JSON.stringify(parsed));
   }

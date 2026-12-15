@@ -1,9 +1,16 @@
 import { z } from "zod";
+import type { AvailableModel } from "@get-bb/plugin-sdk/provider-bridge";
 
 // Match the alphabet and suffix length used by BB's raw thread ID schema.
 export const bbThreadId = z.string().length(14).regex(/^thr_[23456789abcdefghijkmnpqrstuvwxyz]{10}$/u);
 export const streamDiagnosticsKind = "stream-diagnostics";
 export const streamDiagnosticsExtension = `litellm/${streamDiagnosticsKind}` as const;
+export const streamDiagnosticsOption = {
+  id: streamDiagnosticsKind,
+  label: "Диагностика HTTP-потока",
+  type: "boolean",
+  value: false,
+} satisfies NonNullable<AvailableModel["sessionOptions"]>[number];
 
 export const maxDiagnosticTools = 32;
 const duration = z.number().int().nonnegative();

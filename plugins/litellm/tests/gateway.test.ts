@@ -55,6 +55,14 @@ describe("corporate gateway", () => {
     expect(result.models).toHaveLength(1);
     expect(result.models[0]).toMatchObject({ id: "gpt-canonical", displayName: "Corporate GPT", isDefault: true, supportedReasoningEfforts: [] });
   });
+  it("advertises the native HTTP diagnostics switch off by default only in the Claude catalog", () => {
+    const options = parseOptions({ engine: "claude-code", keyFile: "/tmp/key" });
+    const data = { data: [{ id: "model-a" }, { id: "model-b" }] };
+    for (const model of parseCatalog(data, options).models) {
+      expect(model.sessionOptions).toEqual([{ id: "stream-diagnostics", label: "Диагностика HTTP-потока", type: "boolean", value: false }]);
+    }
+    expect(parseCatalog(data, { ...options, engine: "codex" }).models.every(model => model.sessionOptions === undefined)).toBe(true);
+  });
   it("discovers effort only for supported model deployments and keeps BB's legacy medium selection at gateway default", () => {
     const gpt = "Corporate GPT";
     const options = parseOptions({ engine: "codex", keyFile: "/tmp/key", modelAliases: { [gpt]: "gpt-6.1-sol" } });

@@ -76,7 +76,6 @@ bb plugin config litellm set keyFile /absolute/private/path/credentials.env
 | `claudeDefaultModel`, `codexDefaultModel` | Предпочтительная модель, если она есть в каталоге. Пустое значение выбирает первую доступную. |
 | `modelAliases` | JSON-объект: имя из каталога -> канонический id, подтвержденный поддержкой компании. |
 | `claudeModels`, `codexModels` | JSON-массив разрешенных моделей для каждого движка; `[]` показывает все чат-модели. |
-| `streamDiagnosticsThreadId` | ID одного треда `LiteLLM / Claude Code` для диагностики HTTP-потока. По умолчанию пусто. |
 
 Имена каталога не зашиты в код. Псевдонимы не выводятся из названий автоматически. Например, сопоставление из корпоративной инструкции:
 
@@ -99,13 +98,15 @@ bb provider models litellm-claude-code
 
 ## Диагностика HTTP-потока Claude Code Auto
 
-Подставьте ID нужного треда. Настройка применяется с его следующего хода, в том числе в открытой сессии. Плагин сохраняет по одной записи на `POST /v1/messages` выбранного треда в журнале BB. Команду извлечения можно запустить с любой машины, подключенной к этому серверу BB.
+В треде `LiteLLM / Claude Code` откройте меню модели и уровня reasoning рядом с полем сообщения и переключите **Диагностика HTTP-потока**. По умолчанию сбор выключен. Выбор действует с начала следующего хода. В треде, открытом до обновления плагина, пункт появится после первого хода через обновлённый bridge.
+
+В CLI переключатель `stream-diagnostics` в `bb thread options` заменяет глобальную настройку `streamDiagnosticsThreadId`. Плагин сохраняет по одной записи на `POST /v1/messages` выбранного треда в журнале BB. Команду извлечения можно запустить с любой машины, подключенной к этому серверу BB.
 
 ```sh
 thread_id=thr_abcdefghij
-bb plugin config litellm set streamDiagnosticsThreadId "$thread_id"
+bb thread options "$thread_id" --set stream-diagnostics=true
 bb thread log "$thread_id" --json --all | jq -c '.[] | select(.type == "thread/extensionState/updated" and .data.kind == "litellm/stream-diagnostics") | .data.payload'
-bb plugin config litellm unset streamDiagnosticsThreadId
+bb thread options "$thread_id" --set stream-diagnostics=false
 ```
 
 Запись содержит время UTC, задержки, HTTP-статусы, проверенные версии и ID ответа, наличие beta и safeguards, завершение SSE и статусы safeguards по совпавшим `tool_use` ID. При неизвестной модели или уровне reasoning эти поля опускаются. `no_result` означает, что полный поток пришел без результата safeguards. `incomplete` означает, что поток или сбор данных неполон, а `not_observed` применяется, когда плагин не проверял SSE. `toolsWithoutVerdict` перечисляет замеченные ID без сопоставленного результата. Плагин проверяет до 1 МиБ запроса, до 8 МиБ ответа, кадры SSE до 64 КиБ и до 32 ID инструментов на запрос. Журнал хранит только структурированные метаданные. Выключение вступает в силу со следующего хода и сохраняет предыдущие записи.

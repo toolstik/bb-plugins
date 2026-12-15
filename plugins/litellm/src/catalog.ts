@@ -3,6 +3,7 @@ import type { AvailableModel } from "@get-bb/plugin-sdk/provider-bridge";
 import type { GatewayOptions } from "./config.js";
 import { readCredential } from "./credentials.js";
 import { defaultEffort, modelEfforts } from "./effort.js";
+import { streamDiagnosticsOption } from "./stream-diagnostics-contract.js";
 
 export type Catalog = { models: AvailableModel[]; selectedOnlyModels: AvailableModel[] };
 const nonChat = /embed|rerank|whisper|tts|dall-e|stable.diffusion|imagen/i;
@@ -26,7 +27,9 @@ export function parseCatalog(data: unknown, options: GatewayOptions, info = new 
     seen.add(model);
     const supportedReasoningEfforts = modelEfforts(options.baseUrl, id, model, info);
     models.push({ id: model, model, displayName: id, description: "Corporate LiteLLM. Agent compatibility depends on the upstream model.",
-      reasoningDiscovery: "known", supportedReasoningEfforts, defaultReasoningEffort: supportedReasoningEfforts.length ? defaultEffort : "medium", isDefault: false });
+      reasoningDiscovery: "known", supportedReasoningEfforts, defaultReasoningEffort: supportedReasoningEfforts.length ? defaultEffort : "medium", isDefault: false,
+      ...(options.engine === "claude-code" ? { sessionOptions: [{ ...streamDiagnosticsOption }] } : {}),
+    });
     if (models.length === 1000) break;
   }
   if (models.length === 0) throw new Error("LiteLLM returned no selectable chat models. Check the key and model allowlist.");

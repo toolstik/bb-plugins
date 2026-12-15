@@ -467,20 +467,33 @@ it("captures only opted-in scoped Claude requests without changing streaming byt
     expect(response?.result).toHaveProperty("providerThreadId");
     return (response!.result as { providerThreadId: string }).providerThreadId;
   });
-  async function turn(id: number, streamDiagnostics: boolean) {
+  async function turn(id: number, streamDiagnostics?: boolean, restoreStreamDiagnostics = false) {
     send(id, "turn/start", { providerThreadId, clientRequestId: `creq_aaaaaaaaa${id}`,
-      input: [{ type: "text", text: "diagnostic test", mentions: [] }], options: { ...options, providerOptions: { streamDiagnostics } } });
+      input: [{ type: "text", text: "diagnostic test", mentions: [] }], options: { ...options,
+        ...(streamDiagnostics !== undefined ? { sessionOptions: { "stream-diagnostics": streamDiagnostics } } : {}),
+        ...(restoreStreamDiagnostics ? { providerOptions: { restoreStreamDiagnostics } } : {}),
+      } });
     await vi.waitFor(() => expect(output.messages.find(message => message.id === id)?.result).toMatchObject({ threadId }));
   }
-  function diagnostics() {
+  function deltas() {
     return output.messages.filter(message => message.method === THREAD_DELTA_NOTIFICATION_METHOD)
       .map(message => threadDeltaNotificationParamsSchema.parse(message.params))
       .filter(params => params.threadId === threadId)
-      .flatMap(params => params.deltas.flatMap(delta => delta.kind === "extension.state" && delta.extensionKind === streamDiagnosticsExtension
-        ? [streamDiagnosticRecord.parse(delta.payload)] : []));
+      .flatMap(params => params.deltas);
   }
-  await turn(2, false);
-  const env = (queryMock.mock.calls[0]![0] as ScriptedClaudeQueryCall).options.env!;
+  function diagnostics() {
+    return deltas().flatMap(delta => delta.kind === "extension.state" && delta.extensionKind === streamDiagnosticsExtension
+      ? [streamDiagnosticRecord.parse(delta.payload)] : []);
+  }
+  function reportedChoices() {
+    return deltas().flatMap(delta => delta.kind === "extension.state" && delta.extensionKind === "bb/session-options" ? [delta.payload] : []);
+  }
+  function choice(value: boolean) {
+    return { options: [{ id: "stream-diagnostics", label: "Диагностика HTTP-потока", type: "boolean", value }] };
+  }
+  await turn(2);
+  expect(reportedChoices()).toEqual([choice(false)]);
+  let env = (queryMock.mock.calls[0]![0] as ScriptedClaudeQueryCall).options.env!;
   const sendHttp = (path: string, token = env.ANTHROPIC_AUTH_TOKEN) => fetch(env.ANTHROPIC_BASE_URL + path, {
     method: "POST",
     headers: { "x-api-key": token!, "anthropic-version": "2023-06-01", "anthropic-beta": "dangerous-tool-use-2026-09-03,other" },
@@ -493,6 +506,7 @@ it("captures only opted-in scoped Claude requests without changing streaming byt
   expect(diagnostics()).toEqual([]);
 
   await turn(3, true);
+  expect(reportedChoices()).toEqual([choice(false), choice(true)]);
   const other = corporateClaudeEnv(undefined, "thr_bcdefghijk").ANTHROPIC_AUTH_TOKEN;
   await expectWire(await sendHttp("/v1/messages", other), validStream);
   await expectWire(await sendHttp("/v1/messages", corporateClaudeEnv().ANTHROPIC_AUTH_TOKEN), validStream);
@@ -554,9 +568,33 @@ it("captures only opted-in scoped Claude requests without changing streaming byt
   ]);
   expect(JSON.stringify(records)).not.toContain(explanation);
 
-  await turn(4, false);
+  await turn(4);
   await expectWire(await sendHttp("/v1/messages"), validStream);
-  expect(diagnostics()).toHaveLength(6);
-  const residentQueries = queryMock.mock.calls.filter(([call]) => !(call as ScriptedClaudeQueryCall).options.forkSession);
-  expect(residentQueries).toHaveLength(1);
+  expect(diagnostics()).toHaveLength(7);
+  expect(reportedChoices()).toEqual([choice(false), choice(true)]);
+  const residentQueries = () => queryMock.mock.calls.filter(([call]) => !(call as ScriptedClaudeQueryCall).options.forkSession);
+  expect(residentQueries()).toHaveLength(1);
+
+  await bridge.dispose();
+  bridge = createCorporateBridge();
+  bridge.start?.({ pluginId: "litellm", dataDir: workspaceDir, tempDir: workspaceDir });
+  send(5, "thread/resume", { providerThreadId, cwd: workspaceDir, instructionMode: "append",
+    options: { ...options, providerOptions: { restoreStreamDiagnostics: true } } });
+  await vi.waitFor(() => expect(output.messages.find(message => message.id === 5)?.result).toMatchObject({ providerThreadId }));
+  env = (residentQueries().at(-1)![0] as ScriptedClaudeQueryCall).options.env!;
+  await expectWire(await sendHttp("/v1/messages"), validStream);
+  expect(diagnostics()).toHaveLength(7);
+  await turn(6);
+  await expectWire(await sendHttp("/v1/messages"), validStream);
+  expect(diagnostics()).toHaveLength(8);
+  expect(reportedChoices()).toEqual([choice(false), choice(true), choice(true)]);
+
+  // The next off selection wins over a restore hint for the previously applied state.
+  await turn(7, false, true);
+  await expectWire(await sendHttp("/v1/messages"), validStream);
+  await turn(8);
+  await expectWire(await sendHttp("/v1/messages"), validStream);
+  expect(diagnostics()).toHaveLength(8);
+  expect(reportedChoices()).toEqual([choice(false), choice(true), choice(true), choice(false)]);
+  expect(residentQueries()).toHaveLength(2);
 });

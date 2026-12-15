@@ -26,7 +26,6 @@ export default async function plugin(bb: BbPluginApi) {
     modelAliases: { type: "string", label: "Catalog name to canonical ID mapping (JSON)", default: "{}", experimental_multiline: true, experimental_schema: jsonObject },
     claudeModels: { type: "string", label: "Claude Code model allowlist (JSON)", default: "[]", experimental_multiline: true, experimental_schema: jsonList },
     codexModels: { type: "string", label: "Codex model allowlist (JSON)", default: "[]", experimental_multiline: true, experimental_schema: jsonList },
-    streamDiagnosticsThreadId: { type: "string", label: "Claude Code stream diagnostics thread ID", description: "Leave empty to disable. Applies on the next turn of the selected BB thread.", default: "", experimental_schema: z.string().refine(value => value === "" || bbThreadId.safeParse(value).success, "Enter a BB thread ID or leave empty.") },
   });
   const host = bb.hosts.experimental_client({ contract: credentialHostContract });
   bb.rpc.register(credentialRpcContract, {
@@ -56,6 +55,17 @@ export default async function plugin(bb: BbPluginApi) {
     },
   }, { experimental_discoverable: true });
   const inherited = new InheritedSettings(bb.sdk);
+  const restoreDiagnostics = new Set<string>();
+  async function readDiagnosticsChoice(threadId: string): Promise<void> {
+    restoreDiagnostics.delete(threadId);
+    if (!bbThreadId.safeParse(threadId).success) return;
+    try {
+      const { sessionOptions } = await bb.sdk.threads.experimental_headState({ threadId });
+      if (sessionOptions?.some(option => option.id === streamDiagnosticsKind && option.type === "boolean" && option.value === true)) {
+        restoreDiagnostics.add(threadId);
+      }
+    } catch { /* A failed restore leaves diagnostics off on a new bridge. */ }
+  }
   // Catalog and credential settings stay available even if an original provider is disabled.
   const engines = ["claude-code", "codex"] as const;
   const initialInheritance = await Promise.allSettled(engines.map(engine => inherited.refresh(engine)));
@@ -68,7 +78,11 @@ export default async function plugin(bb: BbPluginApi) {
     const providerId = context.requestedExecution.providerId;
     const engine = providerId === "litellm-claude-code" ? "claude-code" : providerId === "litellm-codex" ? "codex" : null;
     if (!engine) return { action: "proceed" };
-    try { await inherited.refresh(engine); return { action: "proceed" }; }
+    try {
+      await inherited.refresh(engine);
+      if (engine === "claude-code") await readDiagnosticsChoice(context.thread.id);
+      return { action: "proceed" };
+    }
     catch { return { action: "reject", message: `LiteLLM: cannot read settings from provider-${engine}. Enable the original provider and retry.` }; }
   });
   let registrations: { dispose(): void }[] = [];
@@ -95,16 +109,13 @@ export default async function plugin(bb: BbPluginApi) {
         env: { passthrough: ["BB_CLAUDE_CODE_EXECUTABLE"] },
         deriveProviderOptions: context => ({
           ...inherited.options(engine, context.promptMode),
-          ...(isClaude ? { streamDiagnostics: context.settings.streamDiagnosticsThreadId === context.threadId && bbThreadId.safeParse(context.threadId).success } : {}),
+          // BB forwards pending changes separately in sessionOptions. This restores an applied value after a bridge restart.
+          ...(isClaude && restoreDiagnostics.delete(context.threadId) ? { restoreStreamDiagnostics: true } : {}),
         }),
       };
       registrations.push(bb.providers.register(declaration));
     }
   }
   register(await settings.get());
-  settings.onChange((next, previous) => {
-    const { streamDiagnosticsThreadId: _next, ...gateway } = next;
-    const { streamDiagnosticsThreadId: _previous, ...previousGateway } = previous;
-    if (Object.entries(gateway).some(([key, value]) => value !== previousGateway[key as keyof typeof previousGateway])) register(next);
-  });
+  settings.onChange(next => register(next));
 }
