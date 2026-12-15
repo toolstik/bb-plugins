@@ -27,24 +27,62 @@ function projectKey(projectId: string, personalId: string | undefined) {
   return !projectId || projectId === personalId ? NO_PROJECT : `project:${projectId}`;
 }
 
-function ThreadCard({ thread, project, column, pending, dragging, selectId, onMove, onDragStart, onDragEnd }: {
+function projectOrder([key, name]: [string, string], [otherKey, otherName]: [string, string]) {
+  return Number(key === NO_PROJECT) - Number(otherKey === NO_PROJECT) || name.localeCompare(otherName);
+}
+
+function createRow(name?: string) {
+  const lanes: Record<Column, PluginSidebarThread[]> = {
+    backlog: [],
+    "in-progress": [],
+    blocked: [],
+    done: [],
+  };
+  return { name, total: 0, lanes };
+}
+
+function ThreadCard({ thread, project, column, pending, dragging, picked, controlId, onPick, onCancel, onMove, onDragStart, onDragEnd }: {
   thread: PluginSidebarThread;
   project?: string;
   column: Column;
   pending: boolean;
   dragging: boolean;
-  selectId: string;
-  onMove: (column: Column, select: HTMLSelectElement) => void;
+  picked: boolean;
+  controlId: string;
+  onPick: () => void;
+  onCancel: () => void;
+  onMove: (column: Column, grip: HTMLButtonElement | null) => void;
   onDragStart: (event: DragEvent<HTMLLIElement>) => void;
   onDragEnd: () => void;
 }) {
+  const grip = useRef<HTMLButtonElement>(null);
+  const firstDestination = useRef<HTMLButtonElement>(null);
+  const destinationId = `${controlId}-destinations`;
+
+  useLayoutEffect(() => {
+    if (picked) firstDestination.current?.focus();
+  }, [picked]);
+
+  function cancel() {
+    grip.current?.focus();
+    onCancel();
+  }
+
   return (
     <li
       className="bb-kanban__card"
-      draggable={!pending}
+      draggable={!pending && !picked}
       data-dragging={dragging || undefined}
+      data-picked={picked || undefined}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
+      onKeyDown={(event) => {
+        if (picked && event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          cancel();
+        }
+      }}
     >
       <div className="bb-kanban__card-heading">
         {thread.parentThreadId && (
@@ -52,56 +90,66 @@ function ThreadCard({ thread, project, column, pending, dragging, selectId, onMo
             <Icon name="CornerDownRight" aria-hidden="true" />
           </span>
         )}
-        <a href={thread.href} draggable={false} title={thread.displayTitle}>{thread.displayTitle}</a>
-        <Icon name="GripVertical" className="bb-kanban__grip" aria-hidden="true" />
-      </div>
-      <div className="bb-kanban__card-controls">
-        {project && <span className="bb-kanban__project" title={project}>{project}</span>}
-        <select
-          id={selectId}
-          className="bb-kanban__move"
+        <div className="bb-kanban__card-text">
+          <a href={thread.href} draggable={false} title={thread.displayTitle}>{thread.displayTitle}</a>
+          {project && <span className="bb-kanban__project" title={project}>{project}</span>}
+        </div>
+        <button
+          ref={grip}
+          id={controlId}
+          type="button"
+          className="bb-kanban__grip"
           aria-label={`Move ${thread.displayTitle}`}
+          aria-expanded={picked}
+          aria-controls={picked ? destinationId : undefined}
           aria-disabled={pending || undefined}
-          value=""
-          onChange={(event) => {
-            const destination = columns.find(({ id }) => id === event.currentTarget.value);
-            if (destination) onMove(destination.id, event.currentTarget);
+          title={pending ? "Moving..." : "Move thread"}
+          onClick={() => {
+            if (picked) cancel();
+            else if (!pending) onPick();
           }}
         >
-          <option value="" disabled>{pending ? "Moving..." : "Move"}</option>
-          {columns.filter(({ id }) => id !== column).map(({ id, label }) => (
-            <option key={id} value={id} disabled={pending}>{label}</option>
-          ))}
-        </select>
+          <Icon name="GripVertical" aria-hidden="true" />
+        </button>
       </div>
+      {picked && (
+        <div id={destinationId} className="bb-kanban__destinations" role="group" aria-label={`Move ${thread.displayTitle} to`}>
+          {columns.filter(({ id }) => id !== column).map(({ id, label }, index) => (
+            <button
+              key={id}
+              ref={index === 0 ? firstDestination : undefined}
+              type="button"
+              aria-label={`Move to ${label}`}
+              onClick={() => onMove(id, grip.current)}
+            >
+              {label}
+            </button>
+          ))}
+          <button type="button" onClick={cancel}>Cancel</button>
+        </div>
+      )}
     </li>
   );
 }
 
 function Board() {
   const boardId = useId();
+  const board = useRef<HTMLDivElement>(null);
   const sidebar = experimental_useSidebarThreads();
-  const threads = useMemo(
-    () => sidebar.threads.filter((thread) => !thread.isHidden && !thread.isArchived),
-    [sidebar.threads],
-  );
-  const keys = useMemo(() => threads.map(({ id }) => id), [threads]);
-  const query = experimental_useRpcKeyedQuery({ contract, method: "columns", keys });
-  const { mutate, pendingInputs } = experimental_useRpcMutation({
-    contract,
-    method: "move",
-    optimistic: ({ threadId, column }, cache) => {
-      cache.updateKey("columns", threadId, () => column);
-    },
-  });
-  const pendingIds = new Set(pendingInputs.map(({ threadId }) => threadId));
   const [selectedProject, setSelectedProject] = useState(ALL_PROJECTS);
+  const [groupByProject, setGroupByProject] = useState(false);
+  const [showChildren, setShowChildren] = useState(true);
+  const [pickedId, setPickedId] = useState<string>();
   const [draggedId, setDraggedId] = useState<string>();
   const [dropColumn, setDropColumn] = useState<Column>();
   const [moveError, setMoveError] = useState("");
   const [announcement, setAnnouncement] = useState("");
-  const moveControl = useRef<HTMLSelectElement | null>(null);
+  const moveControl = useRef<HTMLButtonElement | null>(null);
 
+  const threads = useMemo(
+    () => sidebar.threads.filter((thread) => !thread.isHidden && !thread.isArchived),
+    [sidebar.threads],
+  );
   const personalId = sidebar.projects.find(({ isPersonal }) => isPersonal)?.id;
   const projectNames = useMemo(() => {
     const names = new Map<string, string>(
@@ -112,49 +160,82 @@ function Board() {
       if (!names.has(key)) names.set(key, key === NO_PROJECT ? "No project" : projectId);
     }
     if (selectedProject === NO_PROJECT) names.set(NO_PROJECT, "No project");
-    return names;
+    return new Map([...names].sort(projectOrder));
   }, [sidebar.projects, personalId, threads, selectedProject]);
   const project = projectNames.has(selectedProject) ? selectedProject : ALL_PROJECTS;
-  const visibleThreads = useMemo(
-    () => project === ALL_PROJECTS ? threads : threads.filter((thread) => projectKey(thread.projectId, personalId) === project),
-    [threads, project, personalId],
-  );
+  const visibleThreads = useMemo(() => threads.filter((thread) => (
+    (showChildren || !thread.parentThreadId) &&
+    (project === ALL_PROJECTS || projectKey(thread.projectId, personalId) === project)
+  )), [threads, showChildren, project, personalId]);
+  const keys = useMemo(() => visibleThreads.map(({ id }) => id), [visibleThreads]);
+  const query = experimental_useRpcKeyedQuery({ contract, method: "columns", keys });
+  const { mutate, pendingInputs } = experimental_useRpcMutation({
+    contract,
+    method: "move",
+    optimistic: ({ threadId, column }, cache) => {
+      cache.updateKey("columns", threadId, () => column);
+    },
+  });
+  const pendingIds = new Set(pendingInputs.map(({ threadId }) => threadId));
   const assignments = query.data;
-  const laneThreads = useMemo(() => {
-    const lanes: Record<Column, PluginSidebarThread[]> = {
-      backlog: [],
-      "in-progress": [],
-      blocked: [],
-      done: [],
-    };
+  const { rows, counts } = useMemo(() => {
+    const grouped = new Map<string, ReturnType<typeof createRow>>();
+    const counts: Record<Column, number> = { backlog: 0, "in-progress": 0, blocked: 0, done: 0 };
+    if (!groupByProject) grouped.set(ALL_PROJECTS, createRow());
     for (const thread of visibleThreads) {
+      const key = groupByProject ? projectKey(thread.projectId, personalId) : ALL_PROJECTS;
+      let row = grouped.get(key);
+      if (!row) {
+        row = createRow(projectNames.get(key));
+        grouped.set(key, row);
+      }
+      row.total++;
       const column = assignments?.[thread.id];
-      if (column !== undefined) lanes[column].push(thread);
+      if (column !== undefined) {
+        row.lanes[column].push(thread);
+        counts[column]++;
+      }
     }
-    return lanes;
-  }, [visibleThreads, assignments]);
+    const rows = groupByProject
+      ? [...projectNames.keys()].flatMap((key) => {
+        const row = grouped.get(key);
+        return row ? [{ key, ...row }] : [];
+      })
+      : [...grouped].map(([key, row]) => ({ key, ...row }));
+    return { rows, counts };
+  }, [visibleThreads, assignments, groupByProject, personalId, projectNames]);
   const loadingThreads = sidebar.status === "loading" && threads.length === 0;
   const hasUnplacedThreads = visibleThreads.some(({ id }) => assignments?.[id] === undefined);
   const loadingColumns = hasUnplacedThreads && !query.error;
-  const draggedColumn = draggedId ? assignments?.[draggedId] : undefined;
+  const draggedThread = draggedId ? visibleThreads.find(({ id }) => id === draggedId) : undefined;
+  const draggedColumn = draggedThread ? assignments?.[draggedThread.id] : undefined;
+  const draggedRow = groupByProject && draggedThread ? projectKey(draggedThread.projectId, personalId) : ALL_PROJECTS;
 
-  // A move mounts the select in another lane. Restore focus after moves and rollbacks.
+  // A move mounts the grip in another cell, including when a failed write rolls back.
   useLayoutEffect(() => {
     const previous = moveControl.current;
     if (!previous || previous.isConnected) return;
-    const replacement = previous.ownerDocument.getElementById(previous.id);
-    if (replacement instanceof HTMLSelectElement && previous.ownerDocument.activeElement === previous.ownerDocument.body) {
-      replacement.focus();
-      moveControl.current = replacement;
-    } else {
-      moveControl.current = null;
+    const { ownerDocument } = previous;
+    const replacement = ownerDocument.getElementById(previous.id);
+    if (ownerDocument.activeElement === ownerDocument.body) {
+      if (replacement instanceof HTMLButtonElement) {
+        replacement.focus();
+        moveControl.current = replacement;
+        return;
+      }
+      board.current?.focus();
     }
-  }, [laneThreads]);
+    moveControl.current = null;
+  }, [rows]);
 
-  async function moveThread(thread: PluginSidebarThread, column: Column, select?: HTMLSelectElement) {
+  async function moveThread(thread: PluginSidebarThread, column: Column, grip?: HTMLButtonElement | null) {
     const currentColumn = assignments?.[thread.id];
     if (currentColumn === undefined || currentColumn === column || pendingIds.has(thread.id)) return;
-    moveControl.current = select?.ownerDocument.activeElement === select ? select ?? null : null;
+    if (grip) {
+      grip.focus();
+      moveControl.current = grip;
+    }
+    setPickedId(undefined);
     setMoveError("");
     setAnnouncement("");
     try {
@@ -172,18 +253,42 @@ function Board() {
     setDropColumn(undefined);
   }
 
+  function resetMoveSelection() {
+    setPickedId(undefined);
+    moveControl.current = null;
+    endDrag();
+  }
+
   return (
     <section className="bb-kanban" aria-label="Thread Kanban">
-      <div className="bb-kanban__toolbar">
+      <div className="bb-kanban__toolbar" role="group" aria-label="Board filters">
         <label className="bb-kanban__filter">
           <span>Project</span>
-          <select value={project} onChange={(event) => setSelectedProject(event.target.value)}>
+          <select value={project} onChange={(event) => {
+            resetMoveSelection();
+            setSelectedProject(event.target.value);
+          }}>
             <option value={ALL_PROJECTS}>All projects</option>
-            {[...projectNames].filter(([key]) => key !== NO_PROJECT).sort((a, b) => a[1].localeCompare(b[1])).map(([key, name]) => (
-              <option key={key} value={key}>{name}</option>
-            ))}
-            {projectNames.has(NO_PROJECT) && <option value={NO_PROJECT}>No project</option>}
+            {[...projectNames].map(([key, name]) => <option key={key} value={key}>{name}</option>)}
           </select>
+        </label>
+        <label className="bb-kanban__filter">
+          <span>Group by</span>
+          <select value={groupByProject ? "project" : "none"} onChange={(event) => {
+            resetMoveSelection();
+            setGroupByProject(event.target.value === "project");
+          }}>
+            <option value="none">None</option>
+            <option value="project">Project</option>
+          </select>
+        </label>
+        <label className="bb-kanban__switch">
+          <input type="checkbox" role="switch" checked={showChildren} onChange={(event) => {
+            resetMoveSelection();
+            setShowChildren(event.target.checked);
+          }} />
+          <span className="bb-kanban__switch-track" aria-hidden="true" />
+          <span>Show child threads</span>
         </label>
         {!loadingThreads && sidebar.status === "ready" && (
           <span className="bb-kanban__total">{visibleThreads.length} {visibleThreads.length === 1 ? "thread" : "threads"}</span>
@@ -208,74 +313,104 @@ function Board() {
       )}
       {sidebar.status === "ready" && visibleThreads.length === 0 && (
         <p className="bb-kanban__notice" role="status">
-          {project === ALL_PROJECTS ? "No active threads." : "No active threads in this project."}
+          {!showChildren ? "No active threads match these filters." : project === ALL_PROJECTS ? "No active threads." : "No active threads in this project."}
         </p>
       )}
-      <div className="bb-kanban__board" role="region" aria-label="Kanban columns" aria-busy={loadingThreads || loadingColumns} tabIndex={0}>
-        {columns.map(({ id, label }) => {
-          const lane = laneThreads[id];
-          const titleId = `${boardId}-${id}`;
-          return (
-            <section
-              key={id}
-              className="bb-kanban__lane"
-              aria-labelledby={titleId}
-              data-column={id}
-              data-drop-target={dropColumn === id || undefined}
-              onDragOver={(event) => {
-                if (!draggedColumn || draggedColumn === id || !event.dataTransfer.types.includes(THREAD_DRAG_TYPE)) return;
-                event.preventDefault();
-                event.dataTransfer.dropEffect = "move";
-                setDropColumn(id);
-              }}
-              onDragLeave={(event) => {
-                if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
-                  setDropColumn((target) => target === id ? undefined : target);
-                }
-              }}
-              onDrop={(event) => {
-                const threadId = event.dataTransfer.getData(THREAD_DRAG_TYPE);
-                if (!draggedId || threadId !== draggedId) return;
-                event.preventDefault();
-                endDrag();
-                const thread = visibleThreads.find(({ id }) => id === threadId);
-                if (thread) void moveThread(thread, id);
-              }}
-            >
-              <header className="bb-kanban__lane-heading">
+      <div
+        ref={board}
+        className="bb-kanban__board"
+        data-grouped={groupByProject || undefined}
+        role="region"
+        aria-label="Kanban columns"
+        aria-busy={loadingThreads || loadingColumns}
+        tabIndex={0}
+      >
+        <div className="bb-kanban__matrix">
+          <div className="bb-kanban__columns">
+            {columns.map(({ id, label }) => (
+              <header key={id} className="bb-kanban__column-heading" data-column={id}>
                 <Icon name={columnIcons[id]} className="bb-kanban__lane-icon" aria-hidden="true" />
-                <h2 id={titleId}>{label}</h2>
-                {!loadingThreads && !hasUnplacedThreads && <span className="bb-kanban__count">{lane.length}</span>}
+                <h2 id={`${boardId}-${id}`}>{label}</h2>
+                {!loadingThreads && !hasUnplacedThreads && <span className="bb-kanban__count">{counts[id]}</span>}
               </header>
-              <div className="bb-kanban__lane-body">
-                {lane.length > 0 ? (
-                  <ul className="bb-kanban__cards">
-                    {lane.map((thread) => (
-                      <ThreadCard
-                        key={thread.id}
-                        thread={thread}
-                        project={project === ALL_PROJECTS ? projectNames.get(projectKey(thread.projectId, personalId)) : undefined}
-                        column={id}
-                        pending={pendingIds.has(thread.id)}
-                        dragging={draggedId === thread.id}
-                        selectId={`${boardId}-${thread.id}-move`}
-                        onMove={(column, select) => void moveThread(thread, column, select)}
-                        onDragStart={(event) => {
-                          event.dataTransfer.effectAllowed = "move";
-                          event.dataTransfer.setData(THREAD_DRAG_TYPE, thread.id);
-                          setDraggedId(thread.id);
-                        }}
-                        onDragEnd={endDrag}
-                      />
-                    ))}
-                  </ul>
-                ) : !hasUnplacedThreads && visibleThreads.length > 0 && (
-                  <p className="bb-kanban__lane-empty">No threads</p>
+            ))}
+          </div>
+          {rows.map(({ key, name, total, lanes }) => {
+            const rowId = `${boardId}-${key}`;
+            return (
+              <section key={key} className="bb-kanban__row" aria-labelledby={name ? rowId : undefined}>
+                {name && (
+                  <header className="bb-kanban__row-heading">
+                    <div className="bb-kanban__row-label">
+                      <h3 id={rowId} title={name}>{name}</h3>
+                      <span className="bb-kanban__count">{total}</span>
+                    </div>
+                  </header>
                 )}
-              </div>
-            </section>
-          );
-        })}
+                {columns.map(({ id }) => {
+                  const lane = lanes[id];
+                  const canDrop = draggedColumn !== undefined && draggedColumn !== id && draggedRow === key;
+                  const columnId = `${boardId}-${id}`;
+                  return (
+                    <section
+                      key={id}
+                      className="bb-kanban__lane"
+                      aria-labelledby={name ? `${rowId} ${columnId}` : columnId}
+                      data-column={id}
+                      data-drop-target={(canDrop && dropColumn === id) || undefined}
+                      onDragOver={(event) => {
+                        if (!canDrop || !event.dataTransfer.types.includes(THREAD_DRAG_TYPE)) return;
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = "move";
+                        setDropColumn(id);
+                      }}
+                      onDragLeave={(event) => {
+                        if (draggedRow === key && (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))) {
+                          setDropColumn((target) => target === id ? undefined : target);
+                        }
+                      }}
+                      onDrop={(event) => {
+                        if (!canDrop || !draggedThread || event.dataTransfer.getData(THREAD_DRAG_TYPE) !== draggedThread.id) return;
+                        event.preventDefault();
+                        endDrag();
+                        void moveThread(draggedThread, id);
+                      }}
+                    >
+                      {lane.length > 0 ? (
+                        <ul className="bb-kanban__cards">
+                          {lane.map((thread) => (
+                            <ThreadCard
+                              key={thread.id}
+                              thread={thread}
+                              project={!groupByProject && project === ALL_PROJECTS ? projectNames.get(projectKey(thread.projectId, personalId)) : undefined}
+                              column={id}
+                              pending={pendingIds.has(thread.id)}
+                              dragging={draggedId === thread.id}
+                              picked={pickedId === thread.id}
+                              controlId={`${boardId}-${thread.id}-move`}
+                              onPick={() => setPickedId(thread.id)}
+                              onCancel={() => setPickedId(undefined)}
+                              onMove={(column, grip) => void moveThread(thread, column, grip)}
+                              onDragStart={(event) => {
+                                event.dataTransfer.effectAllowed = "move";
+                                event.dataTransfer.setData(THREAD_DRAG_TYPE, thread.id);
+                                setPickedId(undefined);
+                                setDraggedId(thread.id);
+                              }}
+                              onDragEnd={endDrag}
+                            />
+                          ))}
+                        </ul>
+                      ) : !groupByProject && !hasUnplacedThreads && total > 0 && (
+                        <p className="bb-kanban__lane-empty">No threads</p>
+                      )}
+                    </section>
+                  );
+                })}
+              </section>
+            );
+          })}
+        </div>
       </div>
     </section>
   );

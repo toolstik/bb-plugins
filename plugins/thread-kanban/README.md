@@ -1,6 +1,10 @@
 # Thread Kanban
 
-Open **Thread Kanban** from bb's navigation rail. The board shows visible, unarchived threads. Filter by project, open a thread from its card, or move a card by dragging it to another column or choosing a destination on the card.
+Open **Thread Kanban** from bb's navigation rail. The board shows visible, unarchived threads. Click a card's title to open its thread.
+
+Use the controls above the board to filter by project. Turn off **Show child threads** to hide child threads and count only the remaining cards. Choose **Project** under **Group by** to put each project's cards in a horizontal swimlane across the status columns.
+
+Drag a card to another column to move it. With a keyboard or touch, activate the card's grip and choose a destination column.
 
 New cards start in **Backlog**. The other columns are **In progress**, **Blocked**, and **Done**. bb saves a card's column on its thread, and open boards update when a person or agent moves it.
 
