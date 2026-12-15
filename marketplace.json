@@ -144,6 +144,23 @@
       }
     },
     {
+      "id": "thread-kanban",
+      "displayName": "Thread Kanban",
+      "description": "Track bb threads on a Kanban board and let agents move their cards as work progresses.",
+      "icon": "Columns",
+      "author": {
+        "name": "Viktor Tolstik",
+        "github": "toolstik"
+      },
+      "source": {
+        "git": {
+          "url": "https://github.com/toolstik/bb-plugins.git",
+          "subdir": "plugins/thread-kanban",
+          "ref": "main"
+        }
+      }
+    },
+    {
       "id": "work-delegation",
       "displayName": "Work Delegation",
       "description": "Delegate substantial work across BB projects and keep the main thread focused on decisions, status, and results.",
