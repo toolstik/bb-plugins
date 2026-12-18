@@ -3,6 +3,7 @@ import type { DragEvent } from "react";
 import {
   definePluginApp,
   experimental_Icon as Icon,
+  experimental_ThreadStatusGlyph as ThreadStatusGlyph,
   experimental_useRpcKeyedQuery,
   experimental_useRpcMutation,
   experimental_useSidebarThreads,
@@ -26,6 +27,15 @@ const columnIcons: Record<Column, string> = {
   waiting: "Clock",
   done: "CircleCheck",
 };
+
+const workingIndicators = new Set<PluginSidebarThread["indicator"]>([
+  "runtime",
+  "working-draft",
+  "plan-mode",
+  "workflow",
+  "background-agent",
+  "background-command",
+]);
 
 function projectKey(projectId: string, personalId: string | undefined) {
   return !projectId || projectId === personalId ? NO_PROJECT : `project:${projectId}`;
@@ -120,6 +130,11 @@ function ThreadCard({ thread, project, column, pending, dragging, picked, contro
           </a>
           {project && <span className="bb-kanban__project" title={project}>{project}</span>}
         </div>
+        {workingIndicators.has(thread.indicator) && (
+          <span className="bb-kanban__card-activity">
+            <ThreadStatusGlyph indicator={thread.indicator} size="compact" />
+          </span>
+        )}
         {column !== "done" && (
           <button
             type="button"

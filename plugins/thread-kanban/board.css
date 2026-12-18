@@ -398,6 +398,7 @@
   display: flex;
   align-items: flex-start;
   gap: 0.375rem;
+  line-height: 1.35;
 }
 
 .bb-kanban__card-text {
@@ -405,7 +406,6 @@
   flex: 1;
   gap: 0.125rem;
   min-inline-size: 0;
-  line-height: 1.35;
 }
 
 .bb-kanban__card-text a {
@@ -419,6 +419,14 @@
 .bb-kanban__card-text a:hover {
   text-decoration: underline;
   text-underline-offset: 0.18em;
+}
+
+.bb-kanban__card-activity {
+  display: grid;
+  flex: none;
+  block-size: 1lh;
+  place-items: center;
+  pointer-events: none;
 }
 
 .bb-kanban button.bb-kanban__complete {
