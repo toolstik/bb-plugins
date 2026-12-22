@@ -4,6 +4,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { tokenCostRpcContract, type TokenCostReport } from "./contract";
 import { calculateCost } from "./pricing";
 import { formatReport, type Usage } from "./report";
 
@@ -11,6 +12,11 @@ const exec = promisify(execFile);
 const entryDir = dirname(fileURLToPath(import.meta.url));
 const collector = join(basename(entryDir) === "dist" ? dirname(entryDir) : entryDir, "collector.py");
 const scannerTimeoutMs = 65_000;
+const scanMessages: Record<string, string> = {
+  python_missing: "На сервере BB требуется Python 3.10 или новее.",
+  scan_timeout: "Сбор данных занял слишком много времени. Выберите более короткий период.",
+  scan_failed: "Сервер BB не смог прочитать локальные журналы.",
+};
 
 function parseEnd(value: string | undefined): string {
   if (value === undefined) return new Date().toISOString();
@@ -76,6 +82,25 @@ async function collectUsage(
 }
 
 export default function plugin(bb: BbPluginApi) {
+  async function buildReport(days: number, end: string | undefined, signal?: AbortSignal): Promise<TokenCostReport> {
+    const usage = await collectUsage(days, parseEnd(end), bb.server.experimental_dataDir, signal);
+    return { schemaVersion: 1, usage, estimate: calculateCost(usage) };
+  }
+
+  bb.rpc.register(tokenCostRpcContract, {
+    async report({ days }, { experimental_signal }) {
+      try {
+        return await buildReport(days, undefined, experimental_signal);
+      } catch (error) {
+        experimental_signal.throwIfAborted();
+        if (error instanceof PluginCliError && scanMessages[error.code]) {
+          throw new Error(scanMessages[error.code], { cause: error });
+        }
+        throw error;
+      }
+    },
+  });
+
   bb.cli.register(defineCli({
     name: "token-cost",
     summary: "Estimate API costs from local provider token usage",
@@ -88,11 +113,10 @@ export default function plugin(bb: BbPluginApi) {
         json: { type: "boolean", description: "Emit machine-readable usage and cost details" },
       },
       async run({ options }, { signal }) {
-        const usage = await collectUsage(options.days, parseEnd(options.end), bb.server.experimental_dataDir, signal);
-        const estimate = calculateCost(usage);
+        const report = await buildReport(options.days, options.end, signal);
         const stdout = options.json
-          ? JSON.stringify({ schemaVersion: 1, usage, estimate }, null, 2)
-          : formatReport(usage, estimate);
+          ? JSON.stringify(report, null, 2)
+          : formatReport(report.usage, report.estimate);
         return { exitCode: 0, stdout: stdout + "\n" };
       },
     }),
