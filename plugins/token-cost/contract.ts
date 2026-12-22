@@ -38,18 +38,40 @@ const estimateEnvelope = z.object({
   by_model: z.array(modelUsage.extend({ cost: price.nullable() })),
 });
 
-const reportSchema = z.object({
+export const reportSchema = z.object({
   schemaVersion: z.literal(1),
   usage: z.custom<Usage>(value => usageEnvelope.safeParse(value).success),
   estimate: z.custom<CostReport>(value => estimateEnvelope.safeParse(value).success),
 });
 
+const daysInput = z.strictObject({ days: z.number().int().min(1).max(366) });
+const id = z.number().int().positive();
+const summary = z.object({
+  id,
+  createdAt: z.iso.datetime(),
+  days: daysInput.shape.days,
+  start: window.shape.start_inclusive,
+  end: window.shape.end_exclusive,
+  totalTokens: count,
+  lowUsd: usd.nullable(),
+  highUsd: usd.nullable(),
+});
+const saved = z.object({ entry: summary, report: reportSchema });
+
 export const tokenCostRpcContract = defineRpcContract({
   report: {
-    input: z.strictObject({ days: z.number().int().min(1).max(366) }),
+    input: daysInput,
     output: reportSchema,
   },
+  generate: { input: daysInput, output: saved },
+  history: {
+    input: z.strictObject({ before: id.optional() }),
+    output: z.object({ entries: z.array(summary), nextBefore: id.nullable() }),
+  },
+  savedReport: { input: z.strictObject({ id }), output: saved },
 });
 
 export type TokenCostReport = z.output<typeof reportSchema>;
 export type TokenCostRpcContract = typeof tokenCostRpcContract;
+export type SavedReportSummary = z.output<typeof summary>;
+export type SavedTokenCostReport = z.output<typeof saved>;

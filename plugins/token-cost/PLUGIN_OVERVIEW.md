@@ -2,9 +2,9 @@ See how much your recent Codex and Claude Code work would cost at standard API t
 
 ## Usage
 
-Open **Token Cost** from BB's navigation to choose a period and calculate the report. The dashboard shows the estimated cost range, token categories, usage by model and coverage warnings.
+Open **Token Cost** from BB's navigation to return to a saved report. Choose a period and click **Построить отчет** to collect fresh data. The dashboard shows the estimated cost range, token categories, usage by model and coverage warnings.
 
-The command line offers the same report and supports a fixed end time for reproducible automation.
+Reports generated from the dashboard or the command line go into the plugin's history on the BB server. Each entry keeps its original token counts, rate date and estimate. The command line also supports a fixed end time for reproducible automation.
 
 ```sh
 bb token-cost

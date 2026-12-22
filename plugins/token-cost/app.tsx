@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { definePluginApp, useRpc } from "@get-bb/plugin-sdk/app";
-import type { TokenCostReport, TokenCostRpcContract } from "./contract";
+import type { TokenCostRpcContract, TokenCostReport, SavedReportSummary, SavedTokenCostReport } from "./contract";
 import "./dashboard.css";
 
 type Usage = TokenCostReport["usage"];
@@ -8,7 +8,8 @@ type Estimate = TokenCostReport["estimate"];
 type UsdRange = Pick<Estimate["totals"], "low_usd" | "high_usd">;
 type ModelRow = Estimate["by_model"][number];
 type Period = 7 | 30 | 90 | "custom";
-type Snapshot = { days: number; report: TokenCostReport };
+type ReportRequest = { days: number } | { entry: SavedReportSummary };
+type HistoryPage = { entries: SavedReportSummary[]; nextBefore: number | null };
 
 const defaultDays = 30;
 const periods = [
@@ -207,7 +208,29 @@ function PeriodTime({ value }: { value: string }) {
   return <time dateTime={value} title={value}>{Number.isFinite(milliseconds) ? dateTime.format(milliseconds) : value}</time>;
 }
 
-function Report({ snapshot }: { snapshot: Snapshot }) {
+function mergeHistory(current: SavedReportSummary[], incoming: SavedReportSummary[]) {
+  const entries = new Map(current.map((entry) => [entry.id, entry]));
+  for (const entry of incoming) entries.set(entry.id, entry);
+  return [...entries.values()].sort((a, b) => b.id - a.id);
+}
+
+function HistoryEntry({ entry }: { entry: SavedReportSummary }) {
+  const { lowUsd, highUsd } = entry;
+  return (
+    <>
+      <span className="bb-token-cost__history-row">
+        <strong>{dayCount(entry.days)}</strong>
+        <span>{lowUsd === null || highUsd === null ? "Без оценки" : formatUsd({ low_usd: lowUsd, high_usd: highUsd })}</span>
+      </span>
+      <span className="bb-token-cost__history-row bb-token-cost__history-meta">
+        <PeriodTime value={entry.createdAt} />
+        <span>{count.format(entry.totalTokens)} токенов</span>
+      </span>
+    </>
+  );
+}
+
+function Report({ snapshot }: { snapshot: SavedTokenCostReport }) {
   const { usage, estimate } = snapshot.report;
   const tokens = usage.observed_totals;
   const input = tokens.uncached_input_tokens + tokens.cache_read_input_tokens + tokens.cache_write_input_tokens;
@@ -220,7 +243,7 @@ function Report({ snapshot }: { snapshot: Snapshot }) {
   return (
     <div className="bb-token-cost__report">
       <dl className="bb-token-cost__window">
-        <div><dt>Период отчета</dt><dd>{dayCount(snapshot.days)} <span>· {dateTime.resolvedOptions().timeZone}</span></dd></div>
+        <div><dt>Период отчета</dt><dd>{dayCount(snapshot.entry.days)} <span>· {dateTime.resolvedOptions().timeZone}</span></dd></div>
         <div><dt>Начало включительно</dt><dd><PeriodTime value={usage.window.start_inclusive} /></dd></div>
         <div><dt>Конец без включения</dt><dd><PeriodTime value={usage.window.end_exclusive} /></dd></div>
       </dl>
@@ -263,7 +286,7 @@ function Report({ snapshot }: { snapshot: Snapshot }) {
       ) : (
         <section className="bb-token-cost__empty">
           <h2>Записи о токенах за этот период отсутствуют</h2>
-          <p>Выберите другой период или обновите отчет после появления новых записей.</p>
+          <p>Выберите другой период или постройте новый отчет после появления записей.</p>
         </section>
       )}
       <PricingDetails estimate={estimate} />
@@ -275,38 +298,91 @@ function Dashboard() {
   const rpc = useRpc<TokenCostRpcContract>();
   const [period, setPeriod] = useState<Period>(defaultDays);
   const [customDays, setCustomDays] = useState(String(defaultDays));
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [loadingDays, setLoadingDays] = useState<number | null>(defaultDays);
-  const [error, setError] = useState<{ days: number; message: string } | null>(null);
-  const inFlight = useRef(false);
-  const didLoad = useRef(false);
+  const [snapshot, setSnapshot] = useState<SavedTokenCostReport | null>(null);
+  const [activity, setActivity] = useState<ReportRequest | null>(null);
+  const [error, setError] = useState<{ request: ReportRequest; message: string } | null>(null);
+  const [history, setHistory] = useState<HistoryPage>({ entries: [], nextBefore: null });
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const historyRequest = useRef<symbol | null>(null);
+  const reportRequest = useRef(0);
+  const generating = useRef(false);
   const radioName = useId();
+  const historyHeading = useId();
   const days = period === "custom" ? Number(customDays) : period;
+  const loadingDays = activity && "days" in activity ? activity.days : null;
+  const openingEntry = activity && "entry" in activity ? activity.entry : null;
 
-  const load = useCallback(async (requestedDays: number) => {
-    if (inFlight.current || !Number.isInteger(requestedDays) || requestedDays < 1 || requestedDays > 366) return;
-    inFlight.current = true;
-    setLoadingDays(requestedDays);
+  const openReport = useCallback(async (entry: SavedReportSummary) => {
+    if (generating.current) return;
+    const request = ++reportRequest.current;
+    setActivity({ entry });
     setError(null);
     try {
-      const report = await rpc.call("report", { days: requestedDays });
-      if (report.schemaVersion !== 1) throw new Error("Версия отчета не поддерживается.");
-      setSnapshot({ days: requestedDays, report });
+      const saved = await rpc.call("savedReport", { id: entry.id });
+      if (request !== reportRequest.current) return;
+      if (saved.report.schemaVersion !== 1) throw new Error("Версия отчета не поддерживается.");
+      setSnapshot(saved);
     } catch (cause) {
-      setError({ days: requestedDays, message: requestError(cause) });
+      if (request === reportRequest.current) setError({ request: { entry }, message: requestError(cause) });
     } finally {
-      inFlight.current = false;
-      setLoadingDays(null);
+      if (request === reportRequest.current) setActivity(null);
+    }
+  }, [rpc]);
+
+  const loadHistory = useCallback(async (before?: number) => {
+    if (historyRequest.current !== null) return;
+    const request = Symbol();
+    historyRequest.current = request;
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const page = await rpc.call("history", before === undefined ? {} : { before });
+      if (historyRequest.current !== request) return;
+      setHistory((previous) => ({
+        entries: mergeHistory(previous.entries, page.entries),
+        nextBefore: page.nextBefore,
+      }));
+      const latest = page.entries[0];
+      if (before === undefined && reportRequest.current === 0 && latest) void openReport(latest);
+    } catch (cause) {
+      if (historyRequest.current === request) setHistoryError(requestError(cause));
+    } finally {
+      if (historyRequest.current === request) {
+        historyRequest.current = null;
+        setHistoryLoading(false);
+      }
+    }
+  }, [rpc, openReport]);
+
+  const generate = useCallback(async (requestedDays: number) => {
+    if (generating.current || !Number.isInteger(requestedDays) || requestedDays < 1 || requestedDays > 366) return;
+    generating.current = true;
+    reportRequest.current++;
+    setActivity({ days: requestedDays });
+    setError(null);
+    try {
+      const saved = await rpc.call("generate", { days: requestedDays });
+      setHistory((previous) => ({ ...previous, entries: mergeHistory(previous.entries, [saved.entry]) }));
+      if (saved.report.schemaVersion !== 1) throw new Error("Версия отчета не поддерживается.");
+      setSnapshot(saved);
+    } catch (cause) {
+      setError({ request: { days: requestedDays }, message: requestError(cause) });
+    } finally {
+      generating.current = false;
+      setActivity(null);
     }
   }, [rpc]);
 
   useEffect(() => {
-    if (didLoad.current) return;
-    didLoad.current = true;
-    void load(defaultDays);
-  }, [load]);
+    void loadHistory();
+    return () => { historyRequest.current = null; };
+  }, [loadHistory]);
 
-  const buttonText = loadingDays !== null ? "Сбор данных…" : snapshot?.days === days ? "Обновить" : "Построить отчет";
+  const buttonText = loadingDays !== null ? "Сбор данных…" : "Построить отчет";
+  const reportStatus = loadingDays !== null ? `Читаем локальные журналы за ${dayCount(loadingDays)}.`
+    : openingEntry ? `Открываем сохраненный отчет за ${dayCount(openingEntry.days)}.`
+    : snapshot && !error ? `Отчет за ${dayCount(snapshot.entry.days)} открыт.` : "";
 
   return (
     <div className="bb-token-cost" lang="ru">
@@ -317,7 +393,7 @@ function Dashboard() {
         </header>
         <form className="bb-token-cost__filters" onSubmit={(event) => {
           event.preventDefault();
-          void load(days);
+          void generate(days);
         }}>
           <fieldset disabled={loadingDays !== null}>
             <legend>Период</legend>
@@ -336,19 +412,54 @@ function Dashboard() {
               </label>
             )}
           </fieldset>
-          <button type="submit" aria-disabled={loadingDays !== null}>{buttonText}</button>
+          <button type="submit" disabled={loadingDays !== null}>{buttonText}</button>
         </form>
-        <p className={loadingDays !== null ? "bb-token-cost__loading" : "bb-token-cost__sr-only"} role="status">
-          {loadingDays !== null ? `Читаем локальные журналы за ${dayCount(loadingDays)}.` : snapshot && !error ? `Отчет за ${dayCount(snapshot.days)} готов.` : ""}
-        </p>
-        {error && (
-          <div className="bb-token-cost__error" role="alert">
-            <strong>Не удалось построить отчет за {dayCount(error.days)}</strong>
-            <p>{error.message}{snapshot && " Ниже показан предыдущий отчет."}</p>
+        <div className="bb-token-cost__layout">
+          <aside className="bb-token-cost__history" aria-labelledby={historyHeading}>
+            <h2 id={historyHeading}>История отчетов</h2>
+            {history.entries.length > 0 && (
+              <ul className="bb-token-cost__history-list">
+                {history.entries.map((entry) => (
+                  <li key={entry.id}>
+                    <button type="button" className="bb-token-cost__history-entry" aria-current={snapshot?.entry.id === entry.id ? "true" : undefined} disabled={loadingDays !== null || openingEntry?.id === entry.id} onClick={() => void openReport(entry)}>
+                      <HistoryEntry entry={entry} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {historyLoading && <p className="bb-token-cost__history-meta" role="status">Загружаем историю…</p>}
+            {!historyLoading && !historyError && history.entries.length === 0 && <p className="bb-token-cost__history-meta">Сохраненных отчетов пока нет.</p>}
+            {historyError && (
+              <div className="bb-token-cost__error" role="alert">
+                <strong>Не удалось загрузить историю</strong>
+                <p>{historyError}</p>
+              </div>
+            )}
+            {(history.nextBefore !== null || historyError) && (
+              <button type="button" className="bb-token-cost__history-more" disabled={historyLoading} onClick={() => void loadHistory(history.nextBefore ?? undefined)}>
+                {historyError ? "Повторить загрузку" : "Показать ещё"}
+              </button>
+            )}
+          </aside>
+          <div className="bb-token-cost__content">
+            <p className={activity ? "bb-token-cost__loading" : "bb-token-cost__sr-only"} role="status">{reportStatus}</p>
+            {error && (
+              <div className="bb-token-cost__error" role="alert">
+                <strong>{"days" in error.request ? `Не удалось построить отчет за ${dayCount(error.request.days)}` : "Не удалось открыть сохраненный отчет"}</strong>
+                <p>{error.message}{snapshot && " Ниже показан предыдущий отчет."}</p>
+              </div>
+            )}
+            <div aria-busy={activity !== null}>
+              {snapshot && <Report snapshot={snapshot} />}
+              {!snapshot && !activity && !error && !historyLoading && (
+                <section className="bb-token-cost__empty">
+                  <h2>Постройте отчет о расходе токенов</h2>
+                  <p>Выберите период и нажмите "Построить отчет".{history.entries.length > 0 && " Можно также открыть отчет из истории."}</p>
+                </section>
+              )}
+            </div>
           </div>
-        )}
-        <div aria-busy={loadingDays !== null}>
-          {snapshot && <Report snapshot={snapshot} />}
         </div>
       </div>
     </div>

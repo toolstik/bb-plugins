@@ -3,8 +3,15 @@ import { homedir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
-import { tokenCostRpcContract, type TokenCostReport } from "./contract";
+import {
+  cliCommand,
+  defineCli,
+  experimental_PluginRpcRefusal,
+  PluginCliError,
+  type BbPluginApi,
+} from "@get-bb/plugin-sdk";
+import { reportSchema, tokenCostRpcContract } from "./contract";
+import { openHistory } from "./history";
 import { calculateCost } from "./pricing";
 import { formatReport, type Usage } from "./report";
 
@@ -82,22 +89,37 @@ async function collectUsage(
 }
 
 export default function plugin(bb: BbPluginApi) {
-  async function buildReport(days: number, end: string | undefined, signal?: AbortSignal): Promise<TokenCostReport> {
+  const history = openHistory(bb.storage);
+
+  async function generateAndSave(days: number, end: string | undefined, signal?: AbortSignal) {
     const usage = await collectUsage(days, parseEnd(end), bb.server.experimental_dataDir, signal);
-    return { schemaVersion: 1, usage, estimate: calculateCost(usage) };
+    const report = reportSchema.parse({ schemaVersion: 1, usage, estimate: calculateCost(usage) });
+    signal?.throwIfAborted();
+    return history.save(days, report);
+  }
+
+  async function generateFromApp(days: number, signal: AbortSignal) {
+    try {
+      return await generateAndSave(days, undefined, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof PluginCliError && scanMessages[error.code]) {
+        throw new Error(scanMessages[error.code], { cause: error });
+      }
+      throw error;
+    }
   }
 
   bb.rpc.register(tokenCostRpcContract, {
     async report({ days }, { experimental_signal }) {
-      try {
-        return await buildReport(days, undefined, experimental_signal);
-      } catch (error) {
-        experimental_signal.throwIfAborted();
-        if (error instanceof PluginCliError && scanMessages[error.code]) {
-          throw new Error(scanMessages[error.code], { cause: error });
-        }
-        throw error;
-      }
+      return (await generateFromApp(days, experimental_signal)).report;
+    },
+    generate: ({ days }, { experimental_signal }) => generateFromApp(days, experimental_signal),
+    history: ({ before }) => history.list(before),
+    savedReport({ id }) {
+      const saved = history.get(id);
+      if (!saved) throw new experimental_PluginRpcRefusal({ code: "not_found", message: "Отчёт не найден." });
+      return saved;
     },
   });
 
@@ -113,7 +135,7 @@ export default function plugin(bb: BbPluginApi) {
         json: { type: "boolean", description: "Emit machine-readable usage and cost details" },
       },
       async run({ options }, { signal }) {
-        const report = await buildReport(options.days, options.end, signal);
+        const { report } = await generateAndSave(options.days, options.end, signal);
         const stdout = options.json
           ? JSON.stringify(report, null, 2)
           : formatReport(report.usage, report.estimate);

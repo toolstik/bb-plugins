@@ -183,11 +183,11 @@
   cursor: pointer;
 }
 
-.bb-token-cost__filters button:hover:not([aria-disabled="true"]) {
+.bb-token-cost__filters button:hover:not(:disabled) {
   background: color-mix(in oklab, var(--primary) 88%, var(--background));
 }
 
-.bb-token-cost__filters button[aria-disabled="true"] {
+.bb-token-cost__filters button:disabled {
   opacity: 0.72;
   cursor: progress;
 }
@@ -211,6 +211,112 @@
 
 .bb-token-cost__error strong {
   color: var(--destructive);
+}
+
+.bb-token-cost__layout,
+.bb-token-cost__history {
+  display: grid;
+  min-width: 0;
+  gap: 0.75rem;
+  align-content: start;
+}
+
+.bb-token-cost__content {
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.bb-token-cost__history {
+  padding: 0.8rem;
+  border: 1px solid var(--tc-line);
+  border-radius: var(--tc-radius);
+  background: var(--tc-panel);
+}
+
+.bb-token-cost__history-list {
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
+  max-block-size: 13rem;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.bb-token-cost__history-entry,
+.bb-token-cost__history-more {
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--tc-line);
+  border-radius: var(--tc-radius);
+  background: var(--tc-panel);
+  color: var(--tc-text);
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.bb-token-cost__history-entry {
+  display: grid;
+  gap: 0.15rem;
+  width: 100%;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.bb-token-cost__history-entry:focus-visible {
+  outline-offset: -3px;
+}
+
+.bb-token-cost__history-entry:hover:not(:disabled),
+.bb-token-cost__history-more:hover:not(:disabled) {
+  background: var(--muted);
+}
+
+.bb-token-cost__history-entry[aria-current="true"] {
+  border-color: color-mix(in oklab, var(--primary) 55%, var(--tc-line));
+  background: color-mix(in oklab, var(--primary) 8%, var(--tc-panel));
+}
+
+.bb-token-cost__history-entry:disabled,
+.bb-token-cost__history-more:disabled {
+  cursor: progress;
+}
+
+.bb-token-cost__history-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 0.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.bb-token-cost__history-meta {
+  color: var(--tc-muted);
+  font-size: 0.75rem;
+}
+
+.bb-token-cost__history .bb-token-cost__error {
+  margin: 0;
+  padding: 0.45rem 0.6rem;
+  font-size: 0.8125rem;
+}
+
+@container (min-width: 36rem) and (max-width: 63.99rem) {
+  .bb-token-cost__history-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 64rem) {
+  .bb-token-cost__layout {
+    grid-template-columns: minmax(0, 17rem) minmax(0, 1fr);
+    gap: 1.25rem;
+    align-items: start;
+  }
+
+  .bb-token-cost__history-list {
+    max-block-size: 28rem;
+  }
 }
 
 .bb-token-cost__report {

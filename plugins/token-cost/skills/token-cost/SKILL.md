@@ -5,7 +5,7 @@ description: Report local Codex and Claude Code token usage and estimate equival
 
 # Token Cost
 
-Open **Token Cost** in BB's navigation to get the report in the app. Choose a period and run the calculation.
+Open **Token Cost** in BB's navigation to view or reopen saved reports. Choose a period and click **Построить отчет** to create a fresh report. Opening a saved report reads its original results. The dashboard and CLI both save completed reports on the BB server.
 
 Run `bb token-cost` for the past 30 days, or use `bb token-cost --days 7` for the past week. Add `--end 2026-12-22T14:39:00+03:00` to fix the exclusive end time. Use `--json` to get per-model counts, costs and coverage for scripts or recurring BB automations.
 
