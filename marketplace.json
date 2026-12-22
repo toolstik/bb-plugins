@@ -163,6 +163,23 @@
       }
     },
     {
+      "id": "token-cost",
+      "displayName": "Token Cost",
+      "description": "Estimate API costs from local Codex and Claude Code token usage.",
+      "icon": "ChartNoAxesCombined",
+      "author": {
+        "name": "Viktor Tolstik",
+        "github": "toolstik"
+      },
+      "source": {
+        "git": {
+          "url": "https://github.com/toolstik/bb-plugins.git",
+          "subdir": "plugins/token-cost",
+          "ref": "main"
+        }
+      }
+    },
+    {
       "id": "work-delegation",
       "displayName": "Work Delegation",
       "description": "Delegate substantial work across BB projects and keep the main thread focused on decisions, status, and results.",
