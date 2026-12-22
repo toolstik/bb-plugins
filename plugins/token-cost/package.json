@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-token-cost",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "keywords": [
     "bb-plugin"
@@ -13,7 +13,10 @@
     "name": "Token Cost",
     "description": "Estimate API costs from local Codex and Claude Code token usage.",
     "branding": {
-      "icon": "ChartNoAxesCombined"
+      "icon": "./assets/icon.svg",
+      "experimental_icons": {
+        "cash-stack": "./assets/icon.svg"
+      }
     },
     "server": "./server.ts",
     "skills": [

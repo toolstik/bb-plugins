@@ -359,7 +359,7 @@ export default definePluginApp((app) => {
   app.slots.navPanel({
     id: "dashboard",
     title: "Token Cost",
-    icon: "ChartNoAxesCombined",
+    icon: "token-cost/cash-stack",
     path: "token-cost",
     component: Dashboard,
   });

@@ -166,7 +166,9 @@
       "id": "token-cost",
       "displayName": "Token Cost",
       "description": "Estimate API costs from local Codex and Claude Code token usage.",
-      "icon": "ChartNoAxesCombined",
+      "icon": {
+        "url": "./plugins/token-cost/assets/icon.svg"
+      },
       "author": {
         "name": "Viktor Tolstik",
         "github": "toolstik"
