@@ -433,9 +433,12 @@ it("switches from Sonnet high to the on-prem Messages effort choices", async () 
       models: [
         {
           model, reasoningDiscovery: "known", defaultReasoningEffort: "effort-xhigh",
-          supportedReasoningEfforts: ["low", "medium", "xhigh"].map(level => ({
-            reasoningEffort: "effort-" + level, description: expect.stringContaining("output_config.effort = " + level),
-          })),
+          supportedReasoningEfforts: [
+            ...["low", "medium"].map(level => ({
+              reasoningEffort: "effort-" + level, description: expect.stringContaining("reasoning_effort = " + level),
+            })),
+            { reasoningEffort: "effort-xhigh", description: expect.stringContaining("по умолчанию на шлюзе") },
+          ],
         },
         {
           model: sonnet, reasoningDiscovery: "known",
@@ -473,42 +476,52 @@ it("switches from Sonnet high to the on-prem Messages effort choices", async () 
     await turn(sonnet, "effort-high");
     const env = (queryMock.mock.calls[0]![0] as ScriptedClaudeQueryCall).options.env!;
     const format = { type: "json_schema", schema: { type: "object" } };
-    const payload = {
-      model, thinking: { type: "adaptive" }, messages: [{ role: "user", content: "hello" }],
-      output_config: { format },
-    };
-    async function send(path: string, body: typeof payload) {
+    const payload = { model, messages: [{ role: "user", content: "hello" }], output_config: { format } };
+    const adaptive = { ...payload, thinking: { type: "adaptive" } };
+    async function send(path: string, body: object) {
       const response = await fetch(env.ANTHROPIC_BASE_URL + path, {
         method: "POST", headers: { "x-api-key": env.ANTHROPIC_AUTH_TOKEN! }, body: JSON.stringify(body),
       });
       expect(response.status).toBe(200);
       return response.json();
     }
-    const withEffort = (effort: string) => ({ ...payload, output_config: { effort, format } });
-    const sonnetRequest = { ...withEffort("low"), model: sonnet };
-    expect(await send("/v1/messages", sonnetRequest)).toEqual({ ...payload, model: sonnet, reasoning: { effort: "high" } });
+    const withEffort = (request: typeof payload, effort: string) => ({ ...request, output_config: { effort, format } });
+    const sonnetRequest = withEffort({ ...adaptive, model: sonnet }, "low");
+    expect(await send("/v1/messages", sonnetRequest)).toEqual({ ...adaptive, model: sonnet, reasoning: { effort: "high" } });
 
     await turn(model, "effort-high");
-    expect(await send("/v1/messages", withEffort("low"))).toEqual(payload);
-    for (const effort of ["low", "medium", "xhigh"]) {
+    expect(await send("/v1/messages", { ...withEffort(adaptive, "low"), reasoning_effort: "medium" })).toEqual(payload);
+    for (const effort of ["low", "medium"]) {
       await turn(model, "effort-" + effort);
-      expect(await send("/v1/messages", withEffort("high"))).toEqual(withEffort(effort));
+      const request = { ...withEffort(adaptive, "low"), reasoning_effort: "medium" };
+      expect(await send("/v1/messages", request)).toEqual({ ...payload, reasoning_effort: effort });
     }
-    const high = withEffort("high");
+    await turn(model, "effort-xhigh");
+    expect(await send("/v1/messages", { ...withEffort(adaptive, "low"), reasoning_effort: "medium" })).toEqual(payload);
+    const high = withEffort(adaptive, "high");
     expect(await send("/v1/messages/count_tokens", high)).toEqual(high);
     expect(await send("/v1/responses", high)).toEqual(high);
 
     await turn(model, "effort-default");
-    expect(await send("/v1/messages", withEffort("low"))).toEqual(payload);
+    expect(await send("/v1/messages", withEffort(adaptive, "low"))).toEqual(payload);
     await turn(model, "medium");
-    expect(await send("/v1/messages", withEffort("low"))).toEqual(withEffort("low"));
+    expect(await send("/v1/messages", withEffort(adaptive, "low"))).toEqual({ ...payload, reasoning_effort: "low" });
     await turn(model);
+    expect(await send("/v1/messages", adaptive)).toEqual(payload);
     expect(await send("/v1/messages", payload)).toEqual(payload);
-    for (const effort of ["low", "medium", "xhigh"]) {
-      const request = withEffort(effort);
-      expect(await send("/v1/messages", request)).toEqual(request);
+    for (const effort of ["low", "medium"]) {
+      const expected = { ...payload, reasoning_effort: effort };
+      expect(await send("/v1/messages", { ...withEffort(adaptive, effort), reasoning_effort: "medium" })).toEqual(expected);
+      expect(await send("/v1/messages", { ...adaptive, reasoning_effort: effort })).toEqual(expected);
     }
+    expect(await send("/v1/messages", { ...withEffort(adaptive, "xhigh"), reasoning_effort: "medium" })).toEqual(payload);
+    expect(await send("/v1/messages", { ...adaptive, reasoning_effort: "xhigh" })).toEqual(payload);
     expect(await send("/v1/messages", high)).toEqual(payload);
+    expect(await send("/v1/messages", { ...high, reasoning_effort: "low" })).toEqual(payload);
+    expect(await send("/v1/messages", { ...adaptive, reasoning_effort: "high" })).toEqual(payload);
+    const enabled = { ...withEffort(payload, "low"), thinking: { type: "enabled", budget_tokens: 4096 } };
+    expect(await send("/v1/messages", enabled)).toEqual({ ...payload, thinking: enabled.thinking, reasoning_effort: "low" });
+    expect(await send("/v1/messages", { ...payload, reasoning_effort: "low" })).toEqual({ ...payload, reasoning_effort: "low" });
     const otherModel = { ...high, model: "another-model" };
     expect(await send("/v1/messages", otherModel)).toEqual(otherModel);
   } finally {

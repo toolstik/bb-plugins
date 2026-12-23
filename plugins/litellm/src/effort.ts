@@ -3,7 +3,9 @@ import { corporateBaseUrl, type GatewayOptions } from "./config.js";
 
 const levels = ["none", "low", "medium", "high", "xhigh", "max"] as const;
 const onPremModel = "00 Local - On-Prem (private)";
-const onPremMessagesEfforts = ["low", "medium", "xhigh"] as const;
+const onPremWireEfforts = ["low", "medium"] as const;
+const onPremDefaultEffort = "xhigh";
+const onPremMessagesEfforts = [...onPremWireEfforts, onPremDefaultEffort] as const;
 type Effort = typeof levels[number];
 type EffortGateway = Pick<GatewayOptions, "engine" | "baseUrl">;
 export const defaultEffort = "effort-default";
@@ -60,9 +62,12 @@ function isCorporateOnPrem(gateway: EffortGateway, model: unknown): boolean {
 export function modelEfforts(gateway: EffortGateway, id: string, model: string, info: Map<string, unknown[]>) {
   if (isCorporateOnPrem(gateway, model)) {
     return {
-      defaultReasoningEffort: "effort-xhigh",
+      defaultReasoningEffort: "effort-" + onPremDefaultEffort,
       supportedReasoningEfforts: onPremMessagesEfforts.map(level => ({
-        reasoningEffort: "effort-" + level, description: "Передать output_config.effort = " + level + ".",
+        reasoningEffort: "effort-" + level,
+        description: level === onPremDefaultEffort
+          ? "Использовать уровень по умолчанию на шлюзе (xhigh)."
+          : "Передать reasoning_effort = " + level + ".",
       })),
     };
   }
@@ -108,6 +113,31 @@ export function reasoningSelection(
   return { model, effort: supported.some(option => option.reasoningEffort === selected) ? effort : undefined };
 }
 
+function removeOutputEffort(payload: Record<string, unknown>, output: Record<string, unknown>): void {
+  delete output.effort;
+  if (!Object.keys(output).length) delete payload.output_config;
+}
+
+function normalizeOnPremMessages(payload: Record<string, unknown>, selection: ReasoningSelection | undefined): boolean {
+  const output = record(payload.output_config);
+  const nativeEffort = output && Object.hasOwn(output, "effort");
+  const requestedEffort = nativeEffort ? output.effort : payload.reasoning_effort;
+  // Omit xhigh so the backend uses its default without LiteLLM lowering it to high.
+  const effort = onPremWireEfforts.find(level => level === (selection ? selection.effort : requestedEffort));
+
+  // LiteLLM can translate adaptive thinking to an effort this deployment rejects.
+  const adaptiveThinking = record(payload.thinking)?.type === "adaptive";
+  if (adaptiveThinking) delete payload.thinking;
+  if (nativeEffort) removeOutputEffort(payload, output);
+
+  const changesEffort = effort !== payload.reasoning_effort;
+  if (changesEffort) {
+    if (effort === undefined) delete payload.reasoning_effort;
+    else payload.reasoning_effort = effort;
+  }
+  return adaptiveThinking || Boolean(nativeEffort) || changesEffort;
+}
+
 export function applyReasoning(
   body: Buffer<ArrayBuffer>, path: string, selection: ReasoningSelection | undefined,
   gateway: EffortGateway,
@@ -119,27 +149,20 @@ export function applyReasoning(
   try { payload = record(JSON.parse(body.toString("utf8"))); } catch { return body; }
   if (!payload) return body;
   const activeSelection = payload.model === selection?.model ? selection : undefined;
-  const corporateOnPrem = isCorporateOnPrem(gateway, payload.model);
-  if (corporateOnPrem && !messages) return body;
-  if (!activeSelection && !corporateOnPrem) return body;
-
-  if (activeSelection && !corporateOnPrem) {
-    const reasoning = { ...record(payload.reasoning) };
-    if (activeSelection.effort === undefined) delete reasoning.effort;
-    else reasoning.effort = activeSelection.effort;
-    if (Object.keys(reasoning).length) payload.reasoning = reasoning;
-    else delete payload.reasoning;
+  if (isCorporateOnPrem(gateway, payload.model)) {
+    return messages && normalizeOnPremMessages(payload, activeSelection) ? Buffer.from(JSON.stringify(payload)) : body;
   }
+  if (!activeSelection) return body;
+
+  const reasoning = { ...record(payload.reasoning) };
+  if (activeSelection.effort === undefined) delete reasoning.effort;
+  else reasoning.effort = activeSelection.effort;
+  if (Object.keys(reasoning).length) payload.reasoning = reasoning;
+  else delete payload.reasoning;
 
   if (messages) {
     const output = record(payload.output_config);
-    const selectedEffort = corporateOnPrem && onPremMessagesEfforts.find(effort => effort === activeSelection?.effort);
-    if (selectedEffort) {
-      payload.output_config = { ...output, effort: selectedEffort };
-    } else if (output && "effort" in output && (!corporateOnPrem || activeSelection || !onPremMessagesEfforts.some(effort => effort === output.effort))) {
-      delete output.effort;
-      if (!Object.keys(output).length) delete payload.output_config;
-    } else if (corporateOnPrem) return body;
+    if (output && "effort" in output) removeOutputEffort(payload, output);
   }
   return Buffer.from(JSON.stringify(payload));
 }
