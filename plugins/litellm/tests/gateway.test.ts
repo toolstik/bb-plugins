@@ -76,19 +76,22 @@ describe("corporate gateway", () => {
     expect(model.supportedReasoningEfforts.map(level => level.reasoningEffort))
       .toEqual(["effort-default", "effort-low", "effort-medium", "effort-high", "effort-xhigh"]);
     expect(catalog.models[1]!.supportedReasoningEfforts).toEqual([]);
-    expect(reasoningSelection(model.id, "medium", model.supportedReasoningEfforts)?.effort).toBeUndefined();
-    expect(reasoningSelection(model.id, "effort-medium", model.supportedReasoningEfforts)?.effort).toBe("medium");
+    expect(reasoningSelection(model.id, "medium", model.supportedReasoningEfforts, options)?.effort).toBeUndefined();
+    expect(reasoningSelection(model.id, "effort-medium", model.supportedReasoningEfforts, options)?.effort).toBe("medium");
   });
   it("retains confirmed corporate effort profiles when deployment metadata is unavailable", () => {
     const sonnet = "02 Coding - Anthropic - Claude Sonnet 5";
     const gpt = "01 Top - OpenAI - GPT-6 Sol";
-    const data = { data: [{ id: sonnet }, { id: gpt }, { id: "Other Claude" }] };
+    const onPrem = "00 Local - On-Prem (private)";
+    const data = { data: [{ id: sonnet }, { id: gpt }, { id: "Other Claude" }, { id: onPrem }] };
     const options = parseOptions({ engine: "claude-code", keyFile: "/tmp/key" });
     const models = parseCatalog(data, options).models;
-    expect(models.map(model => model.supportedReasoningEfforts.length)).toEqual([6, 7, 0]);
-    expect(models.map(model => model.model)).toEqual([sonnet, gpt, "Other Claude"]);
+    expect(models.map(model => model.supportedReasoningEfforts.length)).toEqual([6, 7, 0, 4]);
+    expect(models.map(model => model.model)).toEqual([sonnet, gpt, "Other Claude", onPrem]);
     const otherGateway = parseCatalog(data, { ...options, baseUrl: "https://example.com" });
     expect(otherGateway.models.every(model => model.supportedReasoningEfforts.length === 0)).toBe(true);
+    const codex = parseCatalog(data, { ...options, engine: "codex" });
+    expect(codex.models.find(model => model.model === onPrem)?.supportedReasoningEfforts).toEqual([]);
     const disabled = { litellm_params: { model: "anthropic/claude-sonnet-5" }, model_info: { supports_reasoning: false } };
     const live = parseCatalog(data, options, new Map([[sonnet, [disabled]]]));
     expect(live.models[0]?.supportedReasoningEfforts).toEqual([]);

@@ -2,7 +2,10 @@ import type { ModelReasoningEffort } from "@get-bb/plugin-sdk/provider-bridge";
 import { corporateBaseUrl, type GatewayOptions } from "./config.js";
 
 const levels = ["none", "low", "medium", "high", "xhigh", "max"] as const;
+const onPremModel = "00 Local - On-Prem (private)";
+const onPremMessagesEfforts = ["low", "medium", "xhigh"] as const;
 type Effort = typeof levels[number];
+type EffortGateway = Pick<GatewayOptions, "engine" | "baseUrl">;
 export const defaultEffort = "effort-default";
 
 // LiteLLM's model cost map and the corporate Messages API contract define
@@ -46,13 +49,27 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-export function modelEfforts(baseUrl: string, id: string, model: string, info: Map<string, unknown[]>): ModelReasoningEffort[] {
+function isCorporateClaude(gateway: EffortGateway): boolean {
+  return gateway.engine === "claude-code" && gateway.baseUrl === corporateBaseUrl;
+}
+
+function isCorporateOnPrem(gateway: EffortGateway, model: unknown): boolean {
+  return model === onPremModel && isCorporateClaude(gateway);
+}
+
+export function modelEfforts(gateway: EffortGateway, id: string, model: string, info: Map<string, unknown[]>): ModelReasoningEffort[] {
+  if (isCorporateOnPrem(gateway, model)) {
+    return [
+      { reasoningEffort: defaultEffort, description: "Использовать уровень шлюза по умолчанию (xhigh)." },
+      ...onPremMessagesEfforts.map(level => ({ reasoningEffort: "effort-" + level, description: "Передать output_config.effort = " + level + "." })),
+    ];
+  }
   function profile(name: string) {
     const canonical = name.split("/").at(-1)!.toLowerCase();
     const modelId = canonical.startsWith("claude-") ? canonical.replaceAll(".", "-") : canonical;
     return modelProfiles.get(modelId) ?? [];
   }
-  const confirmedModel = baseUrl === corporateBaseUrl && model === id ? corporateProfiles.get(id) : undefined;
+  const confirmedModel = gateway.baseUrl === corporateBaseUrl && model === id ? corporateProfiles.get(id) : undefined;
   const deployments = info.get(model) ?? info.get(id);
   const supported = deployments ? levels.filter(level => deployments.every(deployment => {
     const row = record(deployment);
@@ -77,29 +94,32 @@ export const effortLabels = [
 
 export type ReasoningSelection = { model: string; effort?: Effort };
 
-export function reasoningSelection(model: string, selected: unknown, supported: ModelReasoningEffort[]): ReasoningSelection | undefined {
+export function reasoningSelection(
+  model: string, selected: unknown, supported: ModelReasoningEffort[], gateway: EffortGateway,
+): ReasoningSelection | undefined {
   if (!supported.length) return;
+  // Missing and legacy unprefixed settings leave native On-Prem effort in effect.
+  if (isCorporateOnPrem(gateway, model) && !(typeof selected === "string" && selected.startsWith("effort-"))) return;
   const effort = levels.find(level => selected === "effort-" + level);
   return { model, effort: supported.some(option => option.reasoningEffort === selected) ? effort : undefined };
 }
 
 export function applyReasoning(
   body: Buffer<ArrayBuffer>, path: string, selection: ReasoningSelection | undefined,
-  gateway: Pick<GatewayOptions, "engine" | "baseUrl">,
+  gateway: EffortGateway,
 ): Buffer<ArrayBuffer> {
   const messages = path === "/v1/messages";
-  const corporateClaudeMessages = messages && gateway.engine === "claude-code" && gateway.baseUrl === corporateBaseUrl;
-  if ((!messages && path !== "/v1/responses") || (!selection && !corporateClaudeMessages)) return body;
+  if ((!messages && path !== "/v1/responses") || (!selection && !(messages && isCorporateClaude(gateway)))) return body;
 
   let payload: Record<string, unknown> | undefined;
   try { payload = record(JSON.parse(body.toString("utf8"))); } catch { return body; }
   if (!payload) return body;
   const activeSelection = payload.model === selection?.model ? selection : undefined;
-  // Claude Code can send a native effort even when this deployment exposes no BB levels.
-  // Omit that field so the on-prem deployment uses its own default.
-  if (!activeSelection && !(corporateClaudeMessages && payload.model === "00 Local - On-Prem (private)")) return body;
+  const corporateOnPrem = isCorporateOnPrem(gateway, payload.model);
+  if (corporateOnPrem && !messages) return body;
+  if (!activeSelection && !corporateOnPrem) return body;
 
-  if (activeSelection) {
+  if (activeSelection && !corporateOnPrem) {
     const reasoning = { ...record(payload.reasoning) };
     if (activeSelection.effort === undefined) delete reasoning.effort;
     else reasoning.effort = activeSelection.effort;
@@ -109,10 +129,13 @@ export function applyReasoning(
 
   if (messages) {
     const output = record(payload.output_config);
-    if (output && "effort" in output) {
+    const selectedEffort = corporateOnPrem && onPremMessagesEfforts.find(effort => effort === activeSelection?.effort);
+    if (selectedEffort) {
+      payload.output_config = { ...output, effort: selectedEffort };
+    } else if (output && "effort" in output && (!corporateOnPrem || activeSelection || !onPremMessagesEfforts.some(effort => effort === output.effort))) {
       delete output.effort;
       if (!Object.keys(output).length) delete payload.output_config;
-    } else if (!activeSelection) return body;
+    } else if (corporateOnPrem) return body;
   }
   return Buffer.from(JSON.stringify(payload));
 }

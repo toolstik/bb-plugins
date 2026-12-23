@@ -25,7 +25,7 @@ export function parseCatalog(data: unknown, options: GatewayOptions, info = new 
     if (options.modelAllowlist.length && !options.modelAllowlist.includes(id) && !options.modelAllowlist.includes(model)) continue;
     if (seen.has(model)) continue;
     seen.add(model);
-    const supportedReasoningEfforts = modelEfforts(options.baseUrl, id, model, info);
+    const supportedReasoningEfforts = modelEfforts(options, id, model, info);
     models.push({ id: model, model, displayName: id, description: "Corporate LiteLLM. Agent compatibility depends on the upstream model.",
       reasoningDiscovery: "known", supportedReasoningEfforts, defaultReasoningEffort: supportedReasoningEfforts.length ? defaultEffort : "medium", isDefault: false,
       ...(options.engine === "claude-code" ? { sessionOptions: [{ ...streamDiagnosticsOption }] } : {}),

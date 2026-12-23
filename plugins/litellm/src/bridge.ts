@@ -119,7 +119,7 @@ export function createCorporateBridge(): ProviderBridgeEntry & { dispose(): Prom
         if (method === "turn/start") {
           const model = list.models.find(item => item.model === params.options.model);
           trustedModel = model?.model;
-          selection = reasoningSelection(params.options.model, params.options.reasoningLevel, model?.supportedReasoningEfforts ?? []);
+          selection = reasoningSelection(params.options.model, params.options.reasoningLevel, model?.supportedReasoningEfforts ?? [], options);
         }
         delete params.options.reasoningLevel; delete params.options.serviceTier;
       }

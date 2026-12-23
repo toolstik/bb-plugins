@@ -407,16 +407,17 @@ it("preserves context through empty SDK usage and publishes per-request streamin
     .toEqual([1500]);
 });
 
-it("uses the corporate on-prem default effort on Messages when the catalog exposes no effort levels", async () => {
+it("switches from Sonnet high to the on-prem Messages effort choices", async () => {
   const model = "00 Local - On-Prem (private)";
+  const sonnet = "02 Coding - Anthropic - Claude Sonnet 5";
   fixture.options.baseUrl = corporateBaseUrl;
   const realFetch = globalThis.fetch;
   const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.origin === corporateBaseUrl) {
-      if (url.pathname === "/v1/models") return Response.json({ data: [{ id: model }] });
+      if (url.pathname === "/v1/models") return Response.json({ data: [{ id: model }, { id: sonnet }] });
       if (url.pathname === "/model/info") return new Response(null, { status: 404 });
-      expect(["/v1/messages", "/v1/messages/count_tokens"]).toContain(url.pathname);
+      expect(["/v1/messages", "/v1/messages/count_tokens", "/v1/responses"]).toContain(url.pathname);
       return new Response(init?.body, { headers: { "content-type": "application/json" } });
     }
     expect(url.hostname).toBe("127.0.0.1");
@@ -424,26 +425,60 @@ it("uses the corporate on-prem default effort on Messages when the catalog expos
   });
   try {
     const threadId = "thr_abcdefghij";
-    const options = { permissionMode: "full", permissionScope: "full", approvalReviewer: null, permissionEscalation: null, model };
+    const options = { permissionMode: "full", permissionScope: "full", approvalReviewer: null, permissionEscalation: null };
     handleLine(JSON.stringify({
-      jsonrpc: "2.0", id: 1, method: "thread/start",
-      params: { threadId, cwd: workspaceDir, instructionMode: "append", options },
+      jsonrpc: "2.0", id: 1, method: "model/list", params: { cwd: workspaceDir },
+    }));
+    await vi.waitFor(() => expect(output.messages.find(message => message.id === 1)?.result).toMatchObject({
+      models: [
+        {
+          model, reasoningDiscovery: "known", defaultReasoningEffort: "effort-default",
+          supportedReasoningEfforts: [
+            { reasoningEffort: "effort-default", description: expect.stringContaining("xhigh") },
+            ...["low", "medium", "xhigh"].map(level => ({
+              reasoningEffort: "effort-" + level, description: expect.stringContaining("output_config.effort = " + level),
+            })),
+          ],
+        },
+        {
+          model: sonnet, reasoningDiscovery: "known",
+          supportedReasoningEfforts: expect.arrayContaining([{ reasoningEffort: "effort-high", description: expect.any(String) }]),
+        },
+      ],
+    }));
+    handleLine(JSON.stringify({
+      jsonrpc: "2.0", id: 2, method: "thread/start",
+      params: { threadId, cwd: workspaceDir, instructionMode: "append", options: { ...options, model: sonnet } },
     }));
     const { providerThreadId } = await vi.waitFor(() => {
-      const response = output.messages.find(message => message.id === 1);
+      const response = output.messages.find(message => message.id === 2);
       expect(response?.result).toHaveProperty("providerThreadId");
       return response!.result as { providerThreadId: string };
     });
-    handleLine(JSON.stringify({
-      jsonrpc: "2.0", id: 2, method: "turn/start",
-      params: { threadId, providerThreadId, clientRequestId: "creq_aaaaaaaaa2", input: [{ type: "text", text: "test", mentions: [] }], options },
-    }));
-    await vi.waitFor(() => expect(output.messages.find(message => message.id === 2)?.result).toMatchObject({ threadId }));
+    let turnId = 2;
+    async function turn(selectedModel: string, reasoningLevel?: string) {
+      const id = ++turnId;
+      const before = output.messages.length;
+      handleLine(JSON.stringify({
+        jsonrpc: "2.0", id, method: "turn/start",
+        params: {
+          threadId, providerThreadId, clientRequestId: `creq_aaaaaaaaa${id.toString(32)}`,
+          input: [{ type: "text", text: "test", mentions: [] }], options: { ...options, model: selectedModel, reasoningLevel },
+        },
+      }));
+      await vi.waitFor(() => {
+        expect(output.messages.find(message => message.id === id)).toMatchObject({ result: { threadId } });
+        const deltas = output.messages.slice(before).filter(message => message.method === THREAD_DELTA_NOTIFICATION_METHOD)
+          .flatMap(message => threadDeltaNotificationParamsSchema.parse(message.params).deltas);
+        expect(deltas).toContainEqual(expect.objectContaining({ kind: "turn.boundary", status: "completed" }));
+      });
+    }
+    await turn(sonnet, "effort-high");
     const env = (queryMock.mock.calls[0]![0] as ScriptedClaudeQueryCall).options.env!;
     const format = { type: "json_schema", schema: { type: "object" } };
     const payload = {
       model, thinking: { type: "adaptive" }, messages: [{ role: "user", content: "hello" }],
-      output_config: { effort: "high", format },
+      output_config: { format },
     };
     async function send(path: string, body: typeof payload) {
       const response = await fetch(env.ANTHROPIC_BASE_URL + path, {
@@ -452,9 +487,32 @@ it("uses the corporate on-prem default effort on Messages when the catalog expos
       expect(response.status).toBe(200);
       return response.json();
     }
-    expect(await send("/v1/messages", payload)).toEqual({ ...payload, output_config: { format } });
-    expect(await send("/v1/messages/count_tokens", payload)).toEqual(payload);
-    const otherModel = { ...payload, model: "another-model" };
+    const withEffort = (effort: string) => ({ ...payload, output_config: { effort, format } });
+    const sonnetRequest = { ...withEffort("low"), model: sonnet };
+    expect(await send("/v1/messages", sonnetRequest)).toEqual({ ...payload, model: sonnet, reasoning: { effort: "high" } });
+
+    await turn(model, "effort-high");
+    expect(await send("/v1/messages", withEffort("low"))).toEqual(payload);
+    for (const effort of ["low", "medium", "xhigh"]) {
+      await turn(model, "effort-" + effort);
+      expect(await send("/v1/messages", withEffort("high"))).toEqual(withEffort(effort));
+    }
+    const high = withEffort("high");
+    expect(await send("/v1/messages/count_tokens", high)).toEqual(high);
+    expect(await send("/v1/responses", high)).toEqual(high);
+
+    await turn(model, "effort-default");
+    expect(await send("/v1/messages", withEffort("low"))).toEqual(payload);
+    await turn(model, "medium");
+    expect(await send("/v1/messages", withEffort("low"))).toEqual(withEffort("low"));
+    await turn(model);
+    expect(await send("/v1/messages", payload)).toEqual(payload);
+    for (const effort of ["low", "medium", "xhigh"]) {
+      const request = withEffort(effort);
+      expect(await send("/v1/messages", request)).toEqual(request);
+    }
+    expect(await send("/v1/messages", high)).toEqual(payload);
+    const otherModel = { ...high, model: "another-model" };
     expect(await send("/v1/messages", otherModel)).toEqual(otherModel);
   } finally {
     upstream.mockRestore();
