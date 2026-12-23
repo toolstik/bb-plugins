@@ -432,13 +432,10 @@ it("switches from Sonnet high to the on-prem Messages effort choices", async () 
     await vi.waitFor(() => expect(output.messages.find(message => message.id === 1)?.result).toMatchObject({
       models: [
         {
-          model, reasoningDiscovery: "known", defaultReasoningEffort: "effort-default",
-          supportedReasoningEfforts: [
-            { reasoningEffort: "effort-default", description: expect.stringContaining("xhigh") },
-            ...["low", "medium", "xhigh"].map(level => ({
-              reasoningEffort: "effort-" + level, description: expect.stringContaining("output_config.effort = " + level),
-            })),
-          ],
+          model, reasoningDiscovery: "known", defaultReasoningEffort: "effort-xhigh",
+          supportedReasoningEfforts: ["low", "medium", "xhigh"].map(level => ({
+            reasoningEffort: "effort-" + level, description: expect.stringContaining("output_config.effort = " + level),
+          })),
         },
         {
           model: sonnet, reasoningDiscovery: "known",

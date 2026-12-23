@@ -57,12 +57,14 @@ function isCorporateOnPrem(gateway: EffortGateway, model: unknown): boolean {
   return model === onPremModel && isCorporateClaude(gateway);
 }
 
-export function modelEfforts(gateway: EffortGateway, id: string, model: string, info: Map<string, unknown[]>): ModelReasoningEffort[] {
+export function modelEfforts(gateway: EffortGateway, id: string, model: string, info: Map<string, unknown[]>) {
   if (isCorporateOnPrem(gateway, model)) {
-    return [
-      { reasoningEffort: defaultEffort, description: "Использовать уровень шлюза по умолчанию (xhigh)." },
-      ...onPremMessagesEfforts.map(level => ({ reasoningEffort: "effort-" + level, description: "Передать output_config.effort = " + level + "." })),
-    ];
+    return {
+      defaultReasoningEffort: "effort-xhigh",
+      supportedReasoningEfforts: onPremMessagesEfforts.map(level => ({
+        reasoningEffort: "effort-" + level, description: "Передать output_config.effort = " + level + ".",
+      })),
+    };
   }
   function profile(name: string) {
     const canonical = name.split("/").at(-1)!.toLowerCase();
@@ -80,11 +82,13 @@ export function modelEfforts(gateway: EffortGateway, id: string, model: string, 
       && meta?.["supports_" + level + "_reasoning_effort"] !== false
       && profile(upstream).includes(level);
   })) : profile(confirmedModel ?? model);
-  if (!supported.length) return [];
-  return [
-    { reasoningEffort: defaultEffort, description: "Использовать уровень по умолчанию на шлюзе." },
-    ...supported.map(level => ({ reasoningEffort: "effort-" + level, description: "Передать reasoning.effort = " + level + "." })),
-  ];
+  return {
+    defaultReasoningEffort: supported.length ? defaultEffort : "medium",
+    supportedReasoningEfforts: supported.length ? [
+      { reasoningEffort: defaultEffort, description: "Использовать уровень по умолчанию на шлюзе." },
+      ...supported.map(level => ({ reasoningEffort: "effort-" + level, description: "Передать reasoning.effort = " + level + "." })),
+    ] : [],
+  };
 }
 
 export const effortLabels = [

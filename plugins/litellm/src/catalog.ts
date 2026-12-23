@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { AvailableModel } from "@get-bb/plugin-sdk/provider-bridge";
 import type { GatewayOptions } from "./config.js";
 import { readCredential } from "./credentials.js";
-import { defaultEffort, modelEfforts } from "./effort.js";
+import { modelEfforts } from "./effort.js";
 import { streamDiagnosticsOption } from "./stream-diagnostics-contract.js";
 
 export type Catalog = { models: AvailableModel[]; selectedOnlyModels: AvailableModel[] };
@@ -25,9 +25,8 @@ export function parseCatalog(data: unknown, options: GatewayOptions, info = new 
     if (options.modelAllowlist.length && !options.modelAllowlist.includes(id) && !options.modelAllowlist.includes(model)) continue;
     if (seen.has(model)) continue;
     seen.add(model);
-    const supportedReasoningEfforts = modelEfforts(options, id, model, info);
     models.push({ id: model, model, displayName: id, description: "Corporate LiteLLM. Agent compatibility depends on the upstream model.",
-      reasoningDiscovery: "known", supportedReasoningEfforts, defaultReasoningEffort: supportedReasoningEfforts.length ? defaultEffort : "medium", isDefault: false,
+      reasoningDiscovery: "known", ...modelEfforts(options, id, model, info), isDefault: false,
       ...(options.engine === "claude-code" ? { sessionOptions: [{ ...streamDiagnosticsOption }] } : {}),
     });
     if (models.length === 1000) break;

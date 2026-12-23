@@ -86,7 +86,7 @@ describe("corporate gateway", () => {
     const data = { data: [{ id: sonnet }, { id: gpt }, { id: "Other Claude" }, { id: onPrem }] };
     const options = parseOptions({ engine: "claude-code", keyFile: "/tmp/key" });
     const models = parseCatalog(data, options).models;
-    expect(models.map(model => model.supportedReasoningEfforts.length)).toEqual([6, 7, 0, 4]);
+    expect(models.map(model => model.supportedReasoningEfforts.length)).toEqual([6, 7, 0, 3]);
     expect(models.map(model => model.model)).toEqual([sonnet, gpt, "Other Claude", onPrem]);
     const otherGateway = parseCatalog(data, { ...options, baseUrl: "https://example.com" });
     expect(otherGateway.models.every(model => model.supportedReasoningEfforts.length === 0)).toBe(true);
