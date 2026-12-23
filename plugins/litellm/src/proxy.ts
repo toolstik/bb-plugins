@@ -126,8 +126,7 @@ export class GatewayProxy {
           const value = req.headers[name];
           if (typeof value === "string") headers.set(name, value);
         }
-        let body = chunks.length ? Buffer.concat(chunks) : undefined;
-        if (body && selection) body = applyReasoning(body, url.pathname, selection);
+        const body = chunks.length ? applyReasoning(Buffer.concat(chunks), url.pathname, selection, this.options) : undefined;
         if (diagnostics) observe(() => diagnostics.request(body, scope?.model, selection));
         const secrets = [key, supplied, this.token];
         const dataDir = this.dataDir;

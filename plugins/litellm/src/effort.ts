@@ -1,5 +1,5 @@
 import type { ModelReasoningEffort } from "@get-bb/plugin-sdk/provider-bridge";
-import { corporateBaseUrl } from "./config.js";
+import { corporateBaseUrl, type GatewayOptions } from "./config.js";
 
 const levels = ["none", "low", "medium", "high", "xhigh", "max"] as const;
 type Effort = typeof levels[number];
@@ -83,25 +83,36 @@ export function reasoningSelection(model: string, selected: unknown, supported: 
   return { model, effort: supported.some(option => option.reasoningEffort === selected) ? effort : undefined };
 }
 
-export function applyReasoning(body: Buffer<ArrayBuffer>, path: string, selection: ReasoningSelection): Buffer<ArrayBuffer> {
-  if (path !== "/v1/messages" && path !== "/v1/responses") return body;
+export function applyReasoning(
+  body: Buffer<ArrayBuffer>, path: string, selection: ReasoningSelection | undefined,
+  gateway: Pick<GatewayOptions, "engine" | "baseUrl">,
+): Buffer<ArrayBuffer> {
+  const messages = path === "/v1/messages";
+  const corporateClaudeMessages = messages && gateway.engine === "claude-code" && gateway.baseUrl === corporateBaseUrl;
+  if ((!messages && path !== "/v1/responses") || (!selection && !corporateClaudeMessages)) return body;
 
   let payload: Record<string, unknown> | undefined;
   try { payload = record(JSON.parse(body.toString("utf8"))); } catch { return body; }
-  if (payload?.model !== selection.model) return body;
+  if (!payload) return body;
+  const activeSelection = payload.model === selection?.model ? selection : undefined;
+  // Claude Code can send a native effort even when this deployment exposes no BB levels.
+  // Omit that field so the on-prem deployment uses its own default.
+  if (!activeSelection && !(corporateClaudeMessages && payload.model === "00 Local - On-Prem (private)")) return body;
 
-  const reasoning = { ...record(payload.reasoning) };
-  if (selection.effort === undefined) delete reasoning.effort;
-  else reasoning.effort = selection.effort;
-  if (Object.keys(reasoning).length) payload.reasoning = reasoning;
-  else delete payload.reasoning;
+  if (activeSelection) {
+    const reasoning = { ...record(payload.reasoning) };
+    if (activeSelection.effort === undefined) delete reasoning.effort;
+    else reasoning.effort = activeSelection.effort;
+    if (Object.keys(reasoning).length) payload.reasoning = reasoning;
+    else delete payload.reasoning;
+  }
 
-  if (path === "/v1/messages") {
+  if (messages) {
     const output = record(payload.output_config);
     if (output && "effort" in output) {
       delete output.effort;
       if (!Object.keys(output).length) delete payload.output_config;
-    }
+    } else if (!activeSelection) return body;
   }
   return Buffer.from(JSON.stringify(payload));
 }

@@ -34,6 +34,7 @@ vi.mock("../vendor/claude-code/bridge/session-fork.js", async (importOriginal) =
 }));
 
 import { createCorporateBridge } from "../src/bridge.js";
+import { corporateBaseUrl } from "../src/config.js";
 import { corporateClaudeEnv } from "../src/runtime.js";
 import { streamDiagnosticRecord, streamDiagnosticsExtension } from "../src/stream-diagnostics-contract.js";
 import { createBridgeFixture } from "./bridge-fixture.js";
@@ -404,6 +405,60 @@ it("preserves context through empty SDK usage and publishes per-request streamin
   expect(reset).toContainEqual({ kind: "context.cleared" });
   expect(reset.filter((entry) => entry.kind === "contextWindow").map((entry) => entry.used))
     .toEqual([1500]);
+});
+
+it("uses the corporate on-prem default effort on Messages when the catalog exposes no effort levels", async () => {
+  const model = "00 Local - On-Prem (private)";
+  fixture.options.baseUrl = corporateBaseUrl;
+  const realFetch = globalThis.fetch;
+  const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.origin === corporateBaseUrl) {
+      if (url.pathname === "/v1/models") return Response.json({ data: [{ id: model }] });
+      if (url.pathname === "/model/info") return new Response(null, { status: 404 });
+      expect(["/v1/messages", "/v1/messages/count_tokens"]).toContain(url.pathname);
+      return new Response(init?.body, { headers: { "content-type": "application/json" } });
+    }
+    expect(url.hostname).toBe("127.0.0.1");
+    return realFetch(input, init);
+  });
+  try {
+    const threadId = "thr_abcdefghij";
+    const options = { permissionMode: "full", permissionScope: "full", approvalReviewer: null, permissionEscalation: null, model };
+    handleLine(JSON.stringify({
+      jsonrpc: "2.0", id: 1, method: "thread/start",
+      params: { threadId, cwd: workspaceDir, instructionMode: "append", options },
+    }));
+    const { providerThreadId } = await vi.waitFor(() => {
+      const response = output.messages.find(message => message.id === 1);
+      expect(response?.result).toHaveProperty("providerThreadId");
+      return response!.result as { providerThreadId: string };
+    });
+    handleLine(JSON.stringify({
+      jsonrpc: "2.0", id: 2, method: "turn/start",
+      params: { threadId, providerThreadId, clientRequestId: "creq_aaaaaaaaa2", input: [{ type: "text", text: "test", mentions: [] }], options },
+    }));
+    await vi.waitFor(() => expect(output.messages.find(message => message.id === 2)?.result).toMatchObject({ threadId }));
+    const env = (queryMock.mock.calls[0]![0] as ScriptedClaudeQueryCall).options.env!;
+    const format = { type: "json_schema", schema: { type: "object" } };
+    const payload = {
+      model, thinking: { type: "adaptive" }, messages: [{ role: "user", content: "hello" }],
+      output_config: { effort: "high", format },
+    };
+    async function send(path: string, body: typeof payload) {
+      const response = await fetch(env.ANTHROPIC_BASE_URL + path, {
+        method: "POST", headers: { "x-api-key": env.ANTHROPIC_AUTH_TOKEN! }, body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    }
+    expect(await send("/v1/messages", payload)).toEqual({ ...payload, output_config: { format } });
+    expect(await send("/v1/messages/count_tokens", payload)).toEqual(payload);
+    const otherModel = { ...payload, model: "another-model" };
+    expect(await send("/v1/messages", otherModel)).toEqual(otherModel);
+  } finally {
+    upstream.mockRestore();
+  }
 });
 
 it("shows a safe Messages failure in the Claude turn with diagnostics off", async () => {
