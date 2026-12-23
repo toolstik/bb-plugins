@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AvailableModel } from "@get-bb/plugin-sdk/provider-bridge";
+import { posix, win32 } from "node:path";
 
 // Match the alphabet and suffix length used by BB's raw thread ID schema.
 export const bbThreadId = z.string().length(14).regex(/^thr_[23456789abcdefghijkmnpqrstuvwxyz]{10}$/u);
@@ -22,6 +23,32 @@ export const anthropicVersion = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u);
 export const gatewayVersion = z.string().regex(/^v?\d{1,4}\.\d{1,4}\.\d{1,4}(?:-(?:rc|dev|beta|alpha)\.?\d{0,6})?$/u);
 export const stopReason = z.enum(["end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal", "model_context_window_exceeded"]);
 export const streamErrorType = z.enum(["invalid_request_error", "authentication_error", "permission_error", "not_found_error", "request_too_large", "rate_limit_error", "api_error", "overloaded_error", "other"]);
+export const upstreamErrorCategory = z.enum([
+  "unsupported_parameter", "invalid_parameter", "missing_parameter", "invalid_request",
+  "context_length_exceeded", "model_not_found", "provider_not_configured", "not_found", "authentication", "permission",
+  "request_too_large", "rate_limit", "quota_exceeded", "overloaded", "api_error",
+]);
+export const upstreamErrorParameter = z.enum([
+  "model", "messages", "system", "max_tokens", "stream", "temperature", "top_p", "top_k",
+  "stop_sequences", "tools", "tool_choice", "thinking", "thinking.type", "thinking.budget_tokens",
+  "output_config", "output_config.effort", "output_config.format", "reasoning_effort",
+  "context_management", "metadata", "safeguards", "anthropic-beta", "anthropic-version",
+]);
+export const maxUpstreamErrorParameters = 4;
+export const upstreamErrorReason = z.strictObject({
+  category: upstreamErrorCategory,
+  parameters: z.array(upstreamErrorParameter).min(1).max(maxUpstreamErrorParameters).optional(),
+});
+export type UpstreamErrorReason = z.infer<typeof upstreamErrorReason>;
+const httpDump = z.discriminatedUnion("status", [
+  z.strictObject({
+    status: z.literal("saved"),
+    path: z.string().max(4096).refine(path => !/[\u0000-\u001f\u007f]/u.test(path) && (posix.isAbsolute(path) || win32.isAbsolute(path))),
+    complete: z.boolean(),
+    limited: z.boolean(),
+  }),
+  z.strictObject({ status: z.literal("failed") }),
+]);
 export const safeguardStatus = z.enum(["available", "unavailable", "unsupported", "unrecognized"]);
 export const diagnosticVerdict = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("evaluated"), outcome: z.enum(["flagged", "not_flagged"]) }),
@@ -45,6 +72,8 @@ export const streamDiagnosticRecord = z.strictObject({
   safeguardsRequested: z.boolean().nullable(),
   httpStatus: httpStatus.nullable(),
   upstreamStatus: httpStatus.optional(),
+  upstreamError: upstreamErrorReason.optional(),
+  httpDump: httpDump.optional(),
   headersMs: duration.optional(),
   firstByteMs: duration.optional(),
   terminalDeltaMs: duration.optional(),

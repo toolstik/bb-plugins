@@ -28,13 +28,22 @@ function parseObject(json: string): Record<string, unknown> | undefined {
   try { return object(JSON.parse(json)); } catch { return undefined; }
 }
 
+export function readGatewayRequestIds(headers: Headers, secrets: string[]): StreamDiagnosticRecord["requestIds"] {
+  const ids: StreamDiagnosticRecord["requestIds"] = {};
+  for (const name of correlationHeaders) {
+    const value = validated(diagnosticRequestId, headers.get(name));
+    if (value && !secrets.some(secret => value.includes(secret))) ids[name] = value;
+  }
+  return ids;
+}
+
 export class StreamDiagnostics {
   private readonly startedAt = new Date().toISOString();
   private readonly start = performance.now();
   private readonly anthropicVersion?: string;
   private readonly betaRequested: boolean;
   private readonly safeguardBetaRequested: boolean;
-  private readonly requestIds: StreamDiagnosticRecord["requestIds"] = {};
+  private requestIds: StreamDiagnosticRecord["requestIds"] = {};
   private readonly tools = new Map<string, Verdict | undefined>();
   private model?: string;
   private reasoningEffort?: StreamDiagnosticRecord["reasoningEffort"];
@@ -77,14 +86,11 @@ export class StreamDiagnostics {
     this.reasoningEffort = selection?.effort;
   }
 
-  response(response: Response, credential: string): void {
+  response(response: Response, requestIds: StreamDiagnosticRecord["requestIds"]): void {
     this.headersMs = this.elapsed();
     this.upstreamStatus = response.status;
     this.gatewayVersion = validated(gatewayVersion, response.headers.get("x-litellm-version"));
-    for (const name of correlationHeaders) {
-      const value = validated(diagnosticRequestId, response.headers.get(name));
-      if (value && !value.includes(credential)) this.requestIds[name] = value;
-    }
+    this.requestIds = requestIds;
     this.streaming = response.ok && /^text\/event-stream(?:\s*;|$)/iu.test(response.headers.get("content-type") ?? "");
   }
 
@@ -209,7 +215,7 @@ export class StreamDiagnostics {
     return Math.round(performance.now() - this.start);
   }
 
-  finish(httpStatus: number | null, failure?: Failure): StreamDiagnosticRecord {
+  finish(httpStatus: number | null, failure?: Failure, upstreamError?: StreamDiagnosticRecord["upstreamError"]): StreamDiagnosticRecord {
     const complete = this.terminalDeltaMs !== undefined && this.messageStop;
     const result = failure ?? (this.streamError ? "stream_error" : !this.streaming ? "non_streaming" : complete ? "complete" : "incomplete_stream");
     const captureLimited = this.captureLimited || this.frameBytes > 0;
@@ -217,7 +223,7 @@ export class StreamDiagnostics {
       id: randomUUID(), startedAt: this.startedAt, model: this.model, reasoningEffort: this.reasoningEffort,
       anthropicVersion: this.anthropicVersion, gatewayVersion: this.gatewayVersion, requestIds: this.requestIds,
       betaRequested: this.betaRequested, safeguardBetaRequested: this.safeguardBetaRequested, safeguardsRequested: this.safeguardsRequested,
-      httpStatus, upstreamStatus: this.upstreamStatus, headersMs: this.headersMs, firstByteMs: this.firstByteMs,
+      httpStatus, upstreamStatus: this.upstreamStatus, upstreamError, headersMs: this.headersMs, firstByteMs: this.firstByteMs,
       terminalDeltaMs: this.terminalDeltaMs, messageStopMs: this.messageStopMs, elapsedMs: this.elapsed(),
       messageDelta: this.messageDelta, messageStop: this.messageStop, stopReason: this.stopReason, result,
       captureLimited, streamError: this.streamError,

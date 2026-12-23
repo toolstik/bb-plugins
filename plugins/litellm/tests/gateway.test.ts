@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
-import { mkdtemp, writeFile, rm, chmod } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, rm, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reasoningSelection } from "../src/effort.js";
@@ -9,6 +9,7 @@ import { parseOptions, normalizedBaseUrl } from "../src/config.js";
 import { parseCredentialFile, readCredential } from "../src/credentials.js";
 import { CatalogClient, parseCatalog } from "../src/catalog.js";
 import { corporateCodexConfig, corporateCodexEnv, corporateCodexLaunch, corporateClaudeEnv, setGatewayProxy } from "../src/runtime.js";
+import { streamDiagnosticRecord, type StreamDiagnosticRecord } from "../src/stream-diagnostics-contract.js";
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); });
@@ -183,6 +184,126 @@ describe("corporate gateway", () => {
     expect(error.status).toBe(429); expect(await error.text()).not.toContain("test-corporate-secret");
     await rm(keyFile);
     expect((await fetch(`${proxy.baseUrl}/v1/models`, { headers })).status).toBe(502);
+  });
+  it.each([
+    {
+      upstream: { type: "error", error: { type: "invalid_request_error", message: "litellm.BadRequestError: LLM Provider NOT provided. model=test-corporate-secret" } },
+      expected: { category: "provider_not_configured" }, summary: "Check the model alias and upstream provider mapping.",
+    },
+    {
+      upstream: { type: "error", error: { type: "invalid_request_error", message: "Invalid model name passed in model=test-corporate-secret" } },
+      expected: { category: "model_not_found" }, summary: "Check its LiteLLM model alias and deployment.",
+    },
+    {
+      upstream: { error: { type: "None", code: "400", param: "output_config.effort", message: "litellm.UnsupportedParamsError: openai does not support parameters: ['thinking', 'private-field'], for model=test-corporate-secret" } },
+      expected: { category: "unsupported_parameter", parameters: ["output_config.effort", "thinking"] }, summary: "Request fields output_config.effort, thinking.",
+    },
+    {
+      upstream: { type: "error", error: { type: "invalid_request_error", message: "max_tokens is required. Input: test-corporate-secret" } },
+      expected: { category: "missing_parameter", parameters: ["max_tokens"] }, summary: "Request fields max_tokens.",
+    },
+    {
+      upstream: { detail: [{ type: "missing", loc: ["header", "anthropic-version"], input: "test-corporate-secret" }] },
+      expected: { category: "missing_parameter", parameters: ["anthropic-version"] }, summary: "Request fields anthropic-version.",
+    },
+    {
+      upstream: { error: { type: "invalid_request_error", code: "context_length_exceeded", param: "private-field", message: "test-corporate-secret" } },
+      expected: { category: "context_length_exceeded" }, summary: "Shorten the input",
+    },
+  ])("reports only recognized Claude HTTP error metadata ($expected.category)", async ({ upstream, expected, summary }) => {
+    const { options } = await fixture((_req, res) => {
+      res.writeHead(400, {
+        "content-type": "application/json; charset=utf-8",
+        "x-litellm-call-id": "req_test-corporate-secret",
+        "request-id": "req_01SafeRequest",
+      }).end(JSON.stringify(upstream));
+    });
+    const records: StreamDiagnosticRecord[] = [];
+    const proxy = new GatewayProxy({ ...options, engine: "claude-code" }, (_threadId, record) => records.push(streamDiagnosticRecord.parse(record)));
+    await proxy.start();
+    cleanup.push(() => proxy.close());
+    const threadId = "thr_abcdefghij";
+    proxy.setStreamDiagnostics(threadId, true);
+    const headers = { "x-api-key": proxy.tokenForThread(threadId) };
+    const response = await fetch(proxy.baseUrl + "/v1/messages", { method: "POST", headers });
+    expect(response.status).toBe(400);
+    const body = await response.json();
+    expect(body.error.type).toBe("gateway_error");
+    expect(body.error.message).toContain(summary);
+    expect(body.error.message).toContain("Gateway request ID req_01SafeRequest.");
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ result: "http_error", httpStatus: 400, upstreamStatus: 400 });
+    expect(records[0]?.upstreamError).toEqual(expected);
+    expect(records[0]?.httpDump).toBeUndefined();
+    expect(records[0]?.requestIds).toEqual({ "request-id": "req_01SafeRequest" });
+    expect(JSON.stringify([body, records])).not.toMatch(/test-corporate-secret|private-field/);
+
+    const other = await fetch(proxy.baseUrl + "/v1/responses", { method: "POST", headers });
+    expect(other.status).toBe(400);
+    expect(await other.json()).toEqual({ error: { type: "gateway_error", message: "Corporate LiteLLM returned HTTP 400." } });
+    expect(records).toHaveLength(1);
+  });
+  it("records a dump write failure without changing the Messages response", async () => {
+    const { options, keyFile } = await fixture((_req, res) => res.writeHead(200).end("visible response"));
+    const records: StreamDiagnosticRecord[] = [];
+    const proxy = new GatewayProxy({ ...options, engine: "claude-code" }, (_threadId, record) => records.push(record), keyFile);
+    await proxy.start();
+    cleanup.push(() => proxy.close());
+    const threadId = "thr_abcdefghij";
+    proxy.setStreamDiagnostics(threadId, true);
+    const response = await fetch(proxy.baseUrl + "/v1/messages", { method: "POST", headers: { "x-api-key": proxy.tokenForThread(threadId) } });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("visible response");
+    await proxy.close();
+    expect(records).toHaveLength(1);
+    expect(records[0]?.httpDump).toEqual({ status: "failed" });
+  });
+  it.each(["unknown", "malformed", "oversized", "stalled"] as const)("keeps the upstream status on a %s error body", async mode => {
+    const { options, dir, server } = await fixture((_req, res) => {
+      res.writeHead(422, {
+        "content-type": "application/json",
+        "request-id": "req_01SafeFallback",
+        "x-request-id": "Bearer other-private-secret",
+      });
+      if (mode === "unknown") res.end(JSON.stringify({ error: { code: "constructor", type: "private-type", message: "echoed: max_tokens is required", param: "max_tokens" } }));
+      if (mode === "malformed") res.end('{"error":{"code":"model_not_found"}');
+      if (mode === "oversized") {
+        res.write(JSON.stringify({ error: { code: "model_not_found" } }));
+        res.end(" ".repeat(16 * 1024));
+      }
+      if (mode === "stalled") res.write(JSON.stringify({ error: { code: "model_not_found", message: "echoed test-corporate-secret" } }));
+    });
+    const records: StreamDiagnosticRecord[] = [];
+    const proxy = new GatewayProxy(
+      { ...options, engine: "claude-code" }, (_threadId, record) => records.push(record), mode === "stalled" ? dir : undefined,
+    );
+    await proxy.start();
+    cleanup.push(() => proxy.close());
+    const threadId = "thr_abcdefghij";
+    proxy.setStreamDiagnostics(threadId, true);
+    const response = await fetch(proxy.baseUrl + "/v1/messages", {
+      method: "POST", headers: { "x-api-key": proxy.tokenForThread(threadId) }, signal: AbortSignal.timeout(3_000),
+    });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      error: { type: "gateway_error", message: "Corporate LiteLLM returned HTTP 422. Gateway request ID req_01SafeFallback." },
+    });
+    if (mode === "stalled") {
+      expect(records).toHaveLength(0);
+      server.closeAllConnections();
+      await proxy.close();
+      const dump = records[0]?.httpDump;
+      expect(dump).toMatchObject({ status: "saved", complete: false, limited: false });
+      if (dump?.status !== "saved") throw new Error("Expected a saved HTTP dump");
+      const file = JSON.parse(await readFile(dump.path, "utf8"));
+      expect(file.response.status).toBe(422);
+      expect(file.response.body).toContain("echoed [REDACTED]");
+      expect(file.response.body).not.toContain("test-corporate-secret");
+    }
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ result: "http_error", httpStatus: 422, upstreamStatus: 422 });
+    expect(records[0]?.upstreamError).toBeUndefined();
+    expect(records[0]?.requestIds).toEqual({ "request-id": "req_01SafeFallback" });
   });
   it("keeps delivering responses when the diagnostics recorder fails", async () => {
     const stream = 'data: {"type":"message_stop"}\n\n';

@@ -48,7 +48,7 @@ export function createCorporateBridge(): ProviderBridgeEntry & { dispose(): Prom
         send({ jsonrpc: "2.0", method: THREAD_DELTA_NOTIFICATION_METHOD, params: { threadId,
           deltas: [{ kind: "extension.state", extensionKind: streamDiagnosticsExtension, payload: parsed.data }],
         } });
-      });
+      }, context?.dataDir);
       await gateway.start();
       setGatewayProxy(gateway);
       const module = options.engine === "codex"

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -406,6 +406,56 @@ it("preserves context through empty SDK usage and publishes per-request streamin
     .toEqual([1500]);
 });
 
+it("shows a safe Messages failure in the Claude turn with diagnostics off", async () => {
+  fixture.serveMessages((_req, res) => {
+    res.writeHead(400, { "content-type": "application/json", "request-id": "req_01ClaudeFailure" }).end(JSON.stringify({
+      type: "error",
+      error: { type: "invalid_request_error", message: "litellm.UnsupportedParamsError: openai does not support parameters: ['thinking'], model=conformance-only-key" },
+    }));
+  });
+  queryMock.mockImplementation((call: ScriptedClaudeQueryCall) =>
+    createScriptedClaudeQuery(call, async function* (sessionId) {
+      const env = call.options.env!;
+      const response = await fetch(`${env.ANTHROPIC_BASE_URL}/v1/messages`, {
+        method: "POST", headers: { "x-api-key": env.ANTHROPIC_AUTH_TOKEN! }, body: '{"model":"test-model"}',
+      });
+      const body = await response.json();
+      yield asSdkMessage({
+        type: "result", subtype: "error_during_execution", session_id: sessionId,
+        is_error: true, api_error_status: response.status, errors: [body.error.message],
+      });
+    }),
+  );
+
+  const threadId = "thr_abcdefghij";
+  const options = { permissionMode: "full", permissionScope: "full", approvalReviewer: null, permissionEscalation: null };
+  handleLine(JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "thread/start",
+    params: { threadId, cwd: workspaceDir, instructionMode: "append", options },
+  }));
+  const { providerThreadId } = await vi.waitFor(() => {
+    const response = output.messages.find(message => message.id === 1);
+    expect(response?.result).toHaveProperty("providerThreadId");
+    return response!.result as { providerThreadId: string };
+  });
+  handleLine(JSON.stringify({
+    jsonrpc: "2.0", id: 2, method: "turn/start",
+    params: { threadId, providerThreadId, clientRequestId: "creq_aaaaaaaaa2", input: [{ type: "text", text: "test", mentions: [] }], options },
+  }));
+  await vi.waitFor(() => {
+    const deltas = output.messages.filter(message => message.method === THREAD_DELTA_NOTIFICATION_METHOD)
+      .flatMap(message => threadDeltaNotificationParamsSchema.parse(message.params).deltas);
+    expect(deltas).toContainEqual(expect.objectContaining({ kind: "turn.boundary", status: "failed" }));
+    const error = deltas.find(delta => delta.kind === "provider.error");
+    expect(error).toMatchObject({
+      detail: expect.stringContaining("Request fields thinking. Gateway request ID req_01ClaudeFailure."),
+      errorInfo: { httpStatusCode: 400 },
+    });
+    expect(JSON.stringify(error)).not.toContain("conformance-only-key");
+    expect(deltas).not.toContainEqual(expect.objectContaining({ kind: "extension.state", extensionKind: streamDiagnosticsExtension }));
+  });
+});
+
 it("captures only opted-in scoped Claude requests without changing streaming bytes or recording payload text", async () => {
   const threadId = "thr_abcdefghij";
   const toolId = "toolu_01MatchedToolId";
@@ -543,6 +593,7 @@ it("captures only opted-in scoped Claude requests without changing streaming byt
     result: "complete", messageDelta: true, messageStop: true, safeguards: "available", captureLimited: false,
     tools: [{ id: toolId, verdict: { status: "evaluated", outcome: "not_flagged" } }], toolsWithoutVerdict: [],
     headersMs: expect.any(Number), firstByteMs: expect.any(Number), terminalDeltaMs: expect.any(Number), messageStopMs: expect.any(Number),
+    httpDump: { status: "saved", complete: true, limited: false },
   });
   const serialized = JSON.stringify(record);
   for (const value of [command, text, explanation, "Bash", unmatchedId, "sk-private-invalid-header", env.ANTHROPIC_AUTH_TOKEN!, "conformance-only-key"]) {
@@ -564,13 +615,23 @@ it("captures only opted-in scoped Claude requests without changing streaming byt
     { result: "complete", captureLimited: true, safeguards: "incomplete", toolsWithoutVerdict: [toolId] },
     { result: "complete", safeguards: "no_result", tools: [] },
     { result: "stream_error", streamError: "overloaded_error", safeguards: "incomplete" },
-    { result: "http_error", safeguards: "not_observed", httpStatus: 429, requestIds: { "x-litellm-call-id": "c86e6680-8b9f-44ef-86d0-b4ef083e1a84", "x-request-id": "req_01RateLimited" } },
+    { result: "http_error", safeguards: "not_observed", httpStatus: 429, requestIds: { "x-litellm-call-id": "c86e6680-8b9f-44ef-86d0-b4ef083e1a84", "x-request-id": "req_01RateLimited" }, httpDump: { status: "saved", complete: true, limited: false } },
   ]);
   expect(JSON.stringify(records)).not.toContain(explanation);
+  for (const [row, content] of [[records[0], text], [records[5], explanation]] as const) {
+    const dump = row?.httpDump;
+    if (dump?.status !== "saved") throw new Error("Expected a saved HTTP dump");
+    if (process.platform !== "win32") expect(statSync(dump.path).mode & 0o777).toBe(0o600);
+    const file = readFileSync(dump.path, "utf8");
+    expect(file).toContain(command);
+    expect(file).toContain(content);
+    expect(file).not.toContain("conformance-only-key");
+    expect(file).not.toContain(env.ANTHROPIC_AUTH_TOKEN!);
+  }
 
   await turn(4);
   await expectWire(await sendHttp("/v1/messages"), validStream);
-  expect(diagnostics()).toHaveLength(7);
+  await vi.waitFor(() => expect(diagnostics()).toHaveLength(7));
   expect(reportedChoices()).toEqual([choice(false), choice(true)]);
   const residentQueries = () => queryMock.mock.calls.filter(([call]) => !(call as ScriptedClaudeQueryCall).options.forkSession);
   expect(residentQueries()).toHaveLength(1);
@@ -586,7 +647,7 @@ it("captures only opted-in scoped Claude requests without changing streaming byt
   expect(diagnostics()).toHaveLength(7);
   await turn(6);
   await expectWire(await sendHttp("/v1/messages"), validStream);
-  expect(diagnostics()).toHaveLength(8);
+  await vi.waitFor(() => expect(diagnostics()).toHaveLength(8));
   expect(reportedChoices()).toEqual([choice(false), choice(true), choice(true)]);
 
   // The next off selection wins over a restore hint for the previously applied state.
